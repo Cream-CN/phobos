@@ -668,4 +668,99 @@ struct RealInf
         return a.opBinary!op(this);
     }
 
+    // ---- formatting --------------------------------------------------
+
+    private static Bigint4dpp pow10s(ulong k) pure nothrow @safe
+    {
+        Bigint4dpp p = Bigint4dpp(10);
+        p.powUi(k);
+        return p;
+    }
+
+    /// Scientific decimal notation with `sigDigits` significant digits.
+    string toDecimalString(size_t sigDigits = 20) const pure @safe
+    {
+        if (isNaN())
+            return "nan";
+        if (kind == Kind.infinity)
+            return neg ? "-inf" : "inf";
+        if (isZero())
+            return "0";
+        if (sigDigits < 1)
+            sigDigits = 1;
+
+        // Decimal exponent estimate.
+        long topBit = cast(long) mant.bitLength() - 1 + exp;
+        double approx = cast(double) topBit * 0.30102999566398119521;
+        long k = cast(long) (approx >= 0 ? cast(long) approx : cast(long) approx - 1);
+
+        long scale = cast(long) sigDigits - 1 - k;
+        Bigint4dpp num = Bigint4dpp.copyOf(mant);
+        Bigint4dpp den = Bigint4dpp(1);
+        long e2 = exp + scale;
+        if (scale >= 0)
+        {
+            if (scale > POW10_LIMIT)
+                throw new RealInfException("RealInf: decimal conversion range too large");
+            Bigint4dpp p5 = pow5(cast(ulong) scale);
+            num.mul(p5);
+        }
+        else
+        {
+            if (-scale > POW10_LIMIT)
+                throw new RealInfException("RealInf: decimal conversion range too large");
+            den = pow5(cast(ulong)(-scale));
+        }
+        if (e2 >= 0)
+        {
+            if (e2 > 16_000_000)
+                throw new RealInfException("RealInf: decimal conversion range too large");
+            num.mul2Exp(cast(size_t) e2);
+        }
+        else
+        {
+            if (-e2 > 16_000_000)
+                throw new RealInfException("RealInf: decimal conversion range too large");
+            den.mul2Exp(cast(size_t)(-e2));
+        }
+        Bigint4dpp q, r;
+        num.tdivQR(den, q, r);
+        Bigint4dpp r2 = Bigint4dpp.copyOf(r);
+        r2.mulUi(2);
+        int rc = r2.cmp(den);
+        if (rc > 0 || (rc == 0 && q.testBit(0)))
+            q.addUi(1);
+
+        string ds = q.toString(10);
+        // Normalize ds to exactly sigDigits digits.
+        if (ds.length > sigDigits)
+        {
+            // Rounding overflowed (e.g. 999 -> 1000); keep the leading digits.
+            k += cast(long)(ds.length - sigDigits);
+            ds = ds[0 .. sigDigits];
+        }
+        else if (ds.length < sigDigits)
+        {
+            k -= cast(long)(sigDigits - ds.length);
+            char[] padded = new char[sigDigits];
+            padded[0 .. ds.length] = ds[];
+            padded[ds.length .. $] = '0';
+            ds = padded.idup;
+        }
+        char[] outb;
+        if (neg)
+            outb ~= '-';
+        outb ~= ds[0];
+        if (sigDigits > 1)
+        {
+            outb ~= '.';
+            outb ~= ds[1 .. $];
+        }
+        outb ~= 'e';
+        if (k >= 0)
+            outb ~= '+';
+        outb ~= longToStr(k);
+        return outb.idup;
+    }
+
 }
