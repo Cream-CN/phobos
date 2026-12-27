@@ -1712,3 +1712,89 @@ void mpz_abs(ref Bigint4dpp rop, const ref Bigint4dpp op) pure nothrow @safe
     rop.neg = false;
 }
 
+void mpz_tdiv_qr(ref Bigint4dpp q, ref Bigint4dpp r, const ref Bigint4dpp a, const ref Bigint4dpp b) pure @safe
+{
+    a.tdivQR(b, q, r);
+}
+
+void mpz_tdiv_q(ref Bigint4dpp q, const ref Bigint4dpp a, const ref Bigint4dpp b) pure @safe
+{
+    q = a.tdivQ(b);
+}
+
+void mpz_tdiv_r(ref Bigint4dpp r, const ref Bigint4dpp a, const ref Bigint4dpp b) pure @safe
+{
+    r = a.tdivR(b);
+}
+
+void mpz_fdiv_qr(ref Bigint4dpp q, ref Bigint4dpp r, const ref Bigint4dpp a, const ref Bigint4dpp b) pure @safe
+{
+    a.fdivQR(b, q, r);
+}
+
+void mpz_fdiv_q(ref Bigint4dpp q, const ref Bigint4dpp a, const ref Bigint4dpp b) pure @safe
+{
+    q = a.fdivQ(b);
+}
+
+void mpz_fdiv_r(ref Bigint4dpp r, const ref Bigint4dpp a, const ref Bigint4dpp b) pure @safe
+{
+    r = a.fdivR(b);
+}
+
+void mpz_cdiv_qr(ref Bigint4dpp q, ref Bigint4dpp r, const ref Bigint4dpp a, const ref Bigint4dpp b) pure @safe
+{
+    a.cdivQR(b, q, r);
+}
+
+void mpz_cdiv_q(ref Bigint4dpp q, const ref Bigint4dpp a, const ref Bigint4dpp b) pure @safe
+{
+    q = a.cdivQ(b);
+}
+
+void mpz_cdiv_r(ref Bigint4dpp r, const ref Bigint4dpp a, const ref Bigint4dpp b) pure @safe
+{
+    r = a.cdivR(b);
+}
+
+int mpz_divisible_p(const ref Bigint4dpp a, const ref Bigint4dpp d) pure nothrow @safe
+{
+    return a.divisible(d) ? 1 : 0;
+}
+
+void mpz_pow_ui(ref Bigint4dpp rop, const ref Bigint4dpp base, ulong exp) pure nothrow @safe
+{
+    rop = base;
+    rop.powUi(exp);
+}
+
+void mpz_ui_pow_ui(ref Bigint4dpp rop, ulong base, ulong exp) pure nothrow @safe
+{
+    rop.uiPow(base, exp);
+}
+
+void mpz_powm(ref Bigint4dpp rop, const ref Bigint4dpp base, const ref Bigint4dpp exp, const ref Bigint4dpp mod) pure nothrow @safe
+{
+    rop = base;
+    rop.powm(exp, mod);
+}
+
+void mpz_gcd(ref Bigint4dpp rop, const ref Bigint4dpp a, const ref Bigint4dpp b) pure nothrow @safe
+{
+    rop = Bigint4dpp.gcdOf(Bigint4dpp.copyOf(a), Bigint4dpp.copyOf(b));
+}
+
+void mpz_lcm(ref Bigint4dpp rop, const ref Bigint4dpp a, const ref Bigint4dpp b) pure nothrow @safe
+{
+    rop = Bigint4dpp.lcmOf(Bigint4dpp.copyOf(a), Bigint4dpp.copyOf(b));
+}
+
+int mpz_invert(ref Bigint4dpp rop, const ref Bigint4dpp a, const ref Bigint4dpp mod) pure nothrow @safe
+{
+    Bigint4dpp res;
+    if (!Bigint4dpp.inverse(Bigint4dpp.copyOf(a), Bigint4dpp.copyOf(mod), res))
+        return 0;
+    rop = res;
+    return 1;
+}
+
