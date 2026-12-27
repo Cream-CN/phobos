@@ -597,3 +597,54 @@ private void her2kCore(T, bool RM)(char uplo, char trans, int n, int k,
     }
 }
 
+private void trmmCore(T, bool RM)(char side, char uplo, char trans, char diag,
+                                  int m, int n, T alpha,
+                                  const(T)* A, int lda, T* B, int ldb)
+{
+    const sd = blasUpper(side);
+    const ul = blasUpper(uplo);
+    const tr = blasUpper(trans);
+    const dg = blasUpper(diag);
+
+    if (isZeroT(alpha))
+    {
+        foreach (j; 0 .. n)
+            foreach (i; 0 .. m)
+                B[matIndex(RM, ldb, i, j)] = zeroT!T();
+        return;
+    }
+
+    if (sd == 'L')
+    {
+        T[] col = new T[m];
+        foreach (j; 0 .. n)
+        {
+            foreach (i; 0 .. m)
+                col[i] = B[matIndex(RM, ldb, i, j)];
+            foreach (i; 0 .. m)
+            {
+                T sum = zeroT!T();
+                foreach (p; 0 .. m)
+                    sum = addT(sum, mulT(triGet!(T, RM)(A, lda, ul, tr, dg, i, p), col[p]));
+                B[matIndex(RM, ldb, i, j)] = mulT(alpha, sum);
+            }
+        }
+    }
+    else
+    {
+        T[] row = new T[n];
+        foreach (i; 0 .. m)
+        {
+            foreach (j; 0 .. n)
+                row[j] = B[matIndex(RM, ldb, i, j)];
+            foreach (j; 0 .. n)
+            {
+                T sum = zeroT!T();
+                foreach (p; 0 .. n)
+                    sum = addT(sum, mulT(row[p], triGet!(T, RM)(A, lda, ul, tr, dg, p, j)));
+                B[matIndex(RM, ldb, i, j)] = mulT(alpha, sum);
+            }
+        }
+    }
+}
+
