@@ -763,4 +763,35 @@ struct RealInf
         return outb.idup;
     }
 
+    string toString() const pure @safe
+    {
+        return toDecimalString(20);
+    }
+
+    /// Nearest IEEE-754 double approximation.
+    double toDouble() const @trusted
+    {
+        if (isNaN())
+        {
+            double z = double.nan;
+            return z;
+        }
+        if (kind == Kind.infinity)
+        {
+            double z = double.infinity;
+            return neg ? -z : z;
+        }
+        if (isZero())
+            return 0.0;
+        string s = toDecimalString(17);
+        char[] z = new char[s.length + 1];
+        z[0 .. s.length] = s[];
+        z[s.length] = '\0';
+        return strtod(z.ptr, null);
+    }
+
+    float toFloat() const @trusted
+    {
+        return cast(float) toDouble();
+    }
 }
