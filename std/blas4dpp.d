@@ -74,3 +74,166 @@ alias CBLAS_SIDE = int;
 // Scalar helpers
 // ---------------------------------------------------------------------------
 
+private template isComplexScalar(T)
+{
+    enum bool isComplexScalar = is(T == ComplexF) || is(T == ComplexD);
+}
+
+private template RealOf(T)
+{
+    static if (is(T == ComplexF))
+        alias RealOf = float;
+    else static if (is(T == ComplexD))
+        alias RealOf = double;
+    else
+        alias RealOf = T;
+}
+
+private pragma(inline, true) char blasUpper(char c) pure nothrow @nogc @safe
+{
+    return (c >= 'a' && c <= 'z') ? cast(char)(c - ('a' - 'A')) : c;
+}
+
+private pragma(inline, true) size_t matIndex(bool RM, int ld, int r, int c) pure nothrow @nogc @safe
+{
+    return RM ? cast(size_t)r * cast(size_t)ld + cast(size_t)c
+              : cast(size_t)c * cast(size_t)ld + cast(size_t)r;
+}
+
+private pragma(inline, true) T zeroT(T)() pure nothrow @nogc @safe
+{
+    static if (isComplexScalar!T)
+        return makeComplex!T(cast(RealOf!T)0, cast(RealOf!T)0);
+    else
+        return cast(T)0;
+}
+
+private pragma(inline, true) T oneT(T)() pure nothrow @nogc @safe
+{
+    static if (isComplexScalar!T)
+        return makeComplex!T(cast(RealOf!T)1, cast(RealOf!T)0);
+    else
+        return cast(T)1;
+}
+
+private pragma(inline, true) T fromRealT(T)(RealOf!T v) pure nothrow @nogc @safe
+{
+    static if (isComplexScalar!T)
+        return makeComplex!T(v, cast(RealOf!T)0);
+    else
+        return v;
+}
+
+private pragma(inline, true) T makeComplex(T)(RealOf!T re, RealOf!T im) pure nothrow @nogc @safe
+{
+    static if (isComplexScalar!T)
+    {
+        T r;
+        r.re = re;
+        r.im = im;
+        return r;
+    }
+    else
+    {
+        return re;
+    }
+}
+
+private pragma(inline, true) RealOf!T realPartT(T)(T v) pure nothrow @nogc @safe
+{
+    static if (isComplexScalar!T)
+        return v.re;
+    else
+        return v;
+}
+
+private pragma(inline, true) RealOf!T imagPartT(T)(T v) pure nothrow @nogc @safe
+{
+    static if (isComplexScalar!T)
+        return v.im;
+    else
+        return cast(RealOf!T)0;
+}
+
+private pragma(inline, true) T realOnlyT(T)(T v) pure nothrow @nogc @safe
+{
+    static if (isComplexScalar!T)
+        return makeComplex!T(v.re, cast(RealOf!T)0);
+    else
+        return v;
+}
+
+private pragma(inline, true) T addT(T)(T a, T b) pure nothrow @nogc @safe
+{
+    static if (isComplexScalar!T)
+        return makeComplex!T(a.re + b.re, a.im + b.im);
+    else
+        return a + b;
+}
+
+private pragma(inline, true) T subT(T)(T a, T b) pure nothrow @nogc @safe
+{
+    static if (isComplexScalar!T)
+        return makeComplex!T(a.re - b.re, a.im - b.im);
+    else
+        return a - b;
+}
+
+private pragma(inline, true) T mulT(T)(T a, T b) pure nothrow @nogc @safe
+{
+    static if (isComplexScalar!T)
+        return makeComplex!T(a.re * b.re - a.im * b.im,
+                            a.re * b.im + a.im * b.re);
+    else
+        return a * b;
+}
+
+private pragma(inline, true) T divT(T)(T a, T b) pure nothrow @nogc @safe
+{
+    static if (isComplexScalar!T)
+    {
+        auto den = b.re * b.re + b.im * b.im;
+        return makeComplex!T((a.re * b.re + a.im * b.im) / den,
+                             (a.im * b.re - a.re * b.im) / den);
+    }
+    else
+        return a / b;
+}
+
+private pragma(inline, true) T negT(T)(T a) pure nothrow @nogc @safe
+{
+    static if (isComplexScalar!T)
+        return makeComplex!T(-a.re, -a.im);
+    else
+        return -a;
+}
+
+private pragma(inline, true) T conjT(T)(T a) pure nothrow @nogc @safe
+{
+    static if (isComplexScalar!T)
+        return makeComplex!T(a.re, -a.im);
+    else
+        return a;
+}
+
+private pragma(inline, true) T scaleRealT(T)(T a, RealOf!T s) pure nothrow @nogc @safe
+{
+    static if (isComplexScalar!T)
+        return makeComplex!T(a.re * s, a.im * s);
+    else
+        return a * s;
+}
+
+private pragma(inline, true) bool isZeroT(T)(T a) pure nothrow @nogc @safe
+{
+    static if (isComplexScalar!T)
+        return a.re == 0 && a.im == 0;
+    else
+        return a == 0;
+}
+
+// ---------------------------------------------------------------------------
+// Matrix access helpers
+// ---------------------------------------------------------------------------
+
+/// Fetch logical (i,j) of op(M), where op is N, T or C (conj transpose).
