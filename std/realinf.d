@@ -515,4 +515,70 @@ struct RealInf
         return makeNormalized(p, b, minE, o.neg);
     }
 
+    RealInf opBinary(string op, T)(auto ref const T o) const pure nothrow @safe
+        if (op == "*" && is(T : const RealInf))
+    {
+        size_t p = prec > o.prec ? prec : o.prec;
+        if (kind == Kind.nan || o.kind == Kind.nan)
+            return nan(p);
+        if (kind == Kind.infinity || o.kind == Kind.infinity)
+        {
+            if (isZero() || o.isZero())
+                return nan(p);
+            return infinity(neg != o.neg, p);
+        }
+        if (isZero() || o.isZero())
+            return zero(p);
+        Bigint4dpp m = Bigint4dpp.copyOf(mant);
+        m.mul(o.mant);
+        return makeNormalized(p, m, exp + o.exp, neg != o.neg);
+    }
+
+    RealInf opBinary(string op, T)(auto ref const T o) const pure nothrow @safe
+        if (op == "/" && is(T : const RealInf))
+    {
+        size_t p = prec > o.prec ? prec : o.prec;
+        if (kind == Kind.nan || o.kind == Kind.nan)
+            return nan(p);
+        if (kind == Kind.infinity && o.kind == Kind.infinity)
+            return nan(p);
+        if (kind == Kind.infinity)
+            return infinity(neg != o.neg, p);
+        if (o.kind == Kind.infinity)
+            return zero(p);
+        if (o.isZero())
+        {
+            if (isZero())
+                return nan(p);
+            return infinity(neg != o.neg, p);
+        }
+        if (isZero())
+            return zero(p);
+        long target = cast(long) p + 4;
+        long blA = cast(long) mant.bitLength();
+        long blB = cast(long) o.mant.bitLength();
+        long S = target - (blA - blB);
+        Bigint4dpp q;
+        bool remNonZero;
+        if (S >= 0)
+        {
+            Bigint4dpp n2 = Bigint4dpp.copyOf(mant);
+            n2.mul2Exp(cast(size_t) S);
+            Bigint4dpp r2;
+            n2.tdivQR(o.mant, q, r2);
+            remNonZero = !r2.isZero();
+        }
+        else
+        {
+            Bigint4dpp d2 = Bigint4dpp.copyOf(o.mant);
+            d2.mul2Exp(cast(size_t)(-S));
+            Bigint4dpp r2;
+            mant.tdivQR(d2, q, r2);
+            remNonZero = !r2.isZero();
+        }
+        if (remNonZero)
+            q.addUi(1);
+        return makeNormalized(p, q, exp - o.exp - S, neg != o.neg);
+    }
+
 }
