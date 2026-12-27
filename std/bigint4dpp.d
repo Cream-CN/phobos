@@ -1798,3 +1798,82 @@ int mpz_invert(ref Bigint4dpp rop, const ref Bigint4dpp a, const ref Bigint4dpp 
     return 1;
 }
 
+int mpz_cmp(const ref Bigint4dpp a, const ref Bigint4dpp b) pure nothrow @safe
+{
+    return a.cmp(b);
+}
+
+int mpz_cmp_ui(const ref Bigint4dpp a, ulong b) pure nothrow @safe
+{
+    return a.cmpUi(b);
+}
+
+int mpz_cmp_si(const ref Bigint4dpp a, long b) pure nothrow @safe
+{
+    return a.cmpSi(b);
+}
+
+int mpz_cmpabs(const ref Bigint4dpp a, const ref Bigint4dpp b) pure nothrow @safe
+{
+    return a.cmpAbs(b);
+}
+
+int mpz_sgn(const ref Bigint4dpp a) pure nothrow @safe
+{
+    return a.sign();
+}
+
+int mpz_fits_ulong_p(const ref Bigint4dpp a) pure nothrow @safe
+{
+    return a.fitsUlong() ? 1 : 0;
+}
+
+int mpz_fits_slong_p(const ref Bigint4dpp a) pure nothrow @safe
+{
+    return a.fitsLong() ? 1 : 0;
+}
+
+int mpz_fits_uint_p(const ref Bigint4dpp a) pure nothrow @safe
+{
+    return a.fitsUint() ? 1 : 0;
+}
+
+int mpz_fits_sint_p(const ref Bigint4dpp a) pure nothrow @safe
+{
+    return a.fitsInt() ? 1 : 0;
+}
+
+ulong mpz_get_ui(const ref Bigint4dpp a) pure nothrow @safe
+{
+    return a.toUlong();
+}
+
+long mpz_get_si(const ref Bigint4dpp a) pure nothrow @safe
+{
+    return a.toLong();
+}
+
+void mpz_and(ref Bigint4dpp rop, const ref Bigint4dpp a, const ref Bigint4dpp b) pure nothrow @safe
+{
+    rop = a;
+    rop.bitAnd(b);
+}
+
+void mpz_ior(ref Bigint4dpp rop, const ref Bigint4dpp a, const ref Bigint4dpp b) pure nothrow @safe
+{
+    rop = a;
+    rop.bitIor(b);
+}
+
+void mpz_xor(ref Bigint4dpp rop, const ref Bigint4dpp a, const ref Bigint4dpp b) pure nothrow @safe
+{
+    rop = a;
+    rop.bitXor(b);
+}
+
+void mpz_com(ref Bigint4dpp rop, const ref Bigint4dpp a) pure nothrow @safe
+{
+    rop = a;
+    rop.bitCom();
+}
+
