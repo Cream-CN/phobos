@@ -893,3 +893,79 @@ void trsm(T)(BlasLayout layout, int side, int uplo, int trans, int diag,
 // ---------------------------------------------------------------------------
 // OpenBLAS-compatible Fortran ABI entry points
 // ---------------------------------------------------------------------------
+extern (C) void sgemm_(const(char)* transa, const(char)* transb, const(blasint)* m, const(blasint)* n, const(blasint)* k, const(float)* alpha, const(float)* a, const(blasint)* lda, const(float)* b, const(blasint)* ldb, const(float)* beta, float* c, const(blasint)* ldc)
+{
+    gemmCore!(float, false)(blasUpper(*transa), blasUpper(*transb), *m, *n, *k, *alpha, a, *lda, b, *ldb, *beta, c, *ldc);
+}
+
+extern (C) void ssymm_(const(char)* side, const(char)* uplo, const(blasint)* m, const(blasint)* n, const(float)* alpha, const(float)* a, const(blasint)* lda, const(float)* b, const(blasint)* ldb, const(float)* beta, float* c, const(blasint)* ldc)
+{
+    symmCore!(float, false)(blasUpper(*side), blasUpper(*uplo), *m, *n, *alpha, a, *lda, b, *ldb, *beta, c, *ldc);
+}
+
+extern (C) void ssyrk_(const(char)* uplo, const(char)* trans, const(blasint)* n, const(blasint)* k, const(float)* alpha, const(float)* a, const(blasint)* lda, const(float)* beta, float* c, const(blasint)* ldc)
+{
+    syrkCore!(float, false)(blasUpper(*uplo), blasUpper(*trans), *n, *k, *alpha, a, *lda, *beta, c, *ldc);
+}
+
+extern (C) void ssyr2k_(const(char)* uplo, const(char)* trans, const(blasint)* n, const(blasint)* k, const(float)* alpha, const(float)* a, const(blasint)* lda, const(float)* b, const(blasint)* ldb, const(float)* beta, float* c, const(blasint)* ldc)
+{
+    syr2kCore!(float, false)(blasUpper(*uplo), blasUpper(*trans), *n, *k, *alpha, a, *lda, b, *ldb, *beta, c, *ldc);
+}
+
+extern (C) void strmm_(const(char)* side, const(char)* uplo, const(char)* trans, const(char)* diag, const(blasint)* m, const(blasint)* n, const(float)* alpha, const(float)* a, const(blasint)* lda, float* b, const(blasint)* ldb)
+{
+    trmmCore!(float, false)(blasUpper(*side), blasUpper(*uplo), blasUpper(*trans), blasUpper(*diag), *m, *n, *alpha, a, *lda, b, *ldb);
+}
+
+extern (C) void strsm_(const(char)* side, const(char)* uplo, const(char)* trans, const(char)* diag, const(blasint)* m, const(blasint)* n, const(float)* alpha, const(float)* a, const(blasint)* lda, float* b, const(blasint)* ldb)
+{
+    trsmCore!(float, false)(blasUpper(*side), blasUpper(*uplo), blasUpper(*trans), blasUpper(*diag), *m, *n, *alpha, a, *lda, b, *ldb);
+}
+
+extern (C) void dgemm_(const(char)* transa, const(char)* transb, const(blasint)* m, const(blasint)* n, const(blasint)* k, const(double)* alpha, const(double)* a, const(blasint)* lda, const(double)* b, const(blasint)* ldb, const(double)* beta, double* c, const(blasint)* ldc)
+{
+    gemmCore!(double, false)(blasUpper(*transa), blasUpper(*transb), *m, *n, *k, *alpha, a, *lda, b, *ldb, *beta, c, *ldc);
+}
+
+extern (C) void dsymm_(const(char)* side, const(char)* uplo, const(blasint)* m, const(blasint)* n, const(double)* alpha, const(double)* a, const(blasint)* lda, const(double)* b, const(blasint)* ldb, const(double)* beta, double* c, const(blasint)* ldc)
+{
+    symmCore!(double, false)(blasUpper(*side), blasUpper(*uplo), *m, *n, *alpha, a, *lda, b, *ldb, *beta, c, *ldc);
+}
+
+extern (C) void dsyrk_(const(char)* uplo, const(char)* trans, const(blasint)* n, const(blasint)* k, const(double)* alpha, const(double)* a, const(blasint)* lda, const(double)* beta, double* c, const(blasint)* ldc)
+{
+    syrkCore!(double, false)(blasUpper(*uplo), blasUpper(*trans), *n, *k, *alpha, a, *lda, *beta, c, *ldc);
+}
+
+extern (C) void dsyr2k_(const(char)* uplo, const(char)* trans, const(blasint)* n, const(blasint)* k, const(double)* alpha, const(double)* a, const(blasint)* lda, const(double)* b, const(blasint)* ldb, const(double)* beta, double* c, const(blasint)* ldc)
+{
+    syr2kCore!(double, false)(blasUpper(*uplo), blasUpper(*trans), *n, *k, *alpha, a, *lda, b, *ldb, *beta, c, *ldc);
+}
+
+extern (C) void dtrmm_(const(char)* side, const(char)* uplo, const(char)* trans, const(char)* diag, const(blasint)* m, const(blasint)* n, const(double)* alpha, const(double)* a, const(blasint)* lda, double* b, const(blasint)* ldb)
+{
+    trmmCore!(double, false)(blasUpper(*side), blasUpper(*uplo), blasUpper(*trans), blasUpper(*diag), *m, *n, *alpha, a, *lda, b, *ldb);
+}
+
+extern (C) void dtrsm_(const(char)* side, const(char)* uplo, const(char)* trans, const(char)* diag, const(blasint)* m, const(blasint)* n, const(double)* alpha, const(double)* a, const(blasint)* lda, double* b, const(blasint)* ldb)
+{
+    trsmCore!(double, false)(blasUpper(*side), blasUpper(*uplo), blasUpper(*trans), blasUpper(*diag), *m, *n, *alpha, a, *lda, b, *ldb);
+}
+
+extern (C) void cgemm_(const(char)* transa, const(char)* transb, const(blasint)* m, const(blasint)* n, const(blasint)* k, const(ComplexF)* alpha, const(ComplexF)* a, const(blasint)* lda, const(ComplexF)* b, const(blasint)* ldb, const(ComplexF)* beta, ComplexF* c, const(blasint)* ldc)
+{
+    gemmCore!(ComplexF, false)(blasUpper(*transa), blasUpper(*transb), *m, *n, *k, *alpha, a, *lda, b, *ldb, *beta, c, *ldc);
+}
+
+extern (C) void csymm_(const(char)* side, const(char)* uplo, const(blasint)* m, const(blasint)* n, const(ComplexF)* alpha, const(ComplexF)* a, const(blasint)* lda, const(ComplexF)* b, const(blasint)* ldb, const(ComplexF)* beta, ComplexF* c, const(blasint)* ldc)
+{
+    symmCore!(ComplexF, false)(blasUpper(*side), blasUpper(*uplo), *m, *n, *alpha, a, *lda, b, *ldb, *beta, c, *ldc);
+}
+
+extern (C) void chemm_(const(char)* side, const(char)* uplo, const(blasint)* m, const(blasint)* n, const(ComplexF)* alpha, const(ComplexF)* a, const(blasint)* lda, const(ComplexF)* b, const(blasint)* ldb, const(ComplexF)* beta, ComplexF* c, const(blasint)* ldc)
+{
+    hemmCore!(ComplexF, false)(blasUpper(*side), blasUpper(*uplo), *m, *n, *alpha, a, *lda, b, *ldb, *beta, c, *ldc);
+}
+
+extern (C) void csyrk_(const(char)* uplo, const(char)* trans, const(blasint)* n, const(blasint)* k, const(ComplexF)* alpha, const(ComplexF)* a, const(blasint)* lda, const(ComplexF)* beta, ComplexF* c, const(blasint)* ldc)
