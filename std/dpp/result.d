@@ -1,0 +1,34 @@
+/**
+ * Result -- a small, exception-free error-handling type for D++, distributed
+ * under the Boost Software License 1.0.
+ *
+ * `Result!(T, E)` holds either a successful `T` value or an error `E`.  It is
+ * a plain value type, so it can be used in no-GC code and with
+ * `-exceptions=off`.  The API is intentionally close to the corresponding
+ * concepts in D++'s language specification (section 11).
+ *
+ * Example:
+ * ---
+ * alias IntResult = Result!(int, string);
+ * auto value = IntResult.ok(20)
+ *     .map((int x) => x + 1)
+ *     .andThen((int x) => x == 21 ? IntResult.ok(x * 2)
+ *                                 : IntResult.err("bad value"));
+ * assert(value.unwrap() == 42);
+ * ---
+ */
+module std.dpp.result;
+
+/**
+ * A value-or-error result.
+ *
+ * Params:
+ *   T = type of the successful value
+ *   E = type of the error value (defaults to `string`)
+ */
+struct Result(T, E = string)
+{
+    private bool _isOk;
+    private T _value;
+    private E _error;
+}
