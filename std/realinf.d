@@ -637,4 +637,35 @@ struct RealInf
         return result;
     }
 
+    RealInf opUnary(string op)() const pure nothrow @safe
+    {
+        static if (op == "-")
+            return negated();
+        else static if (op == "+")
+            return this;
+        else
+            static assert(false, "unsupported RealInf unary operator " ~ op);
+    }
+
+    bool opEquals(T)(auto ref const T o) const pure nothrow @safe
+        if (is(T : const RealInf))
+    {
+        if (kind == Kind.nan || o.kind == Kind.nan)
+            return false;
+        return cmp(o) == 0;
+    }
+
+    int opCmp(T)(auto ref const T o) const pure nothrow @safe
+        if (is(T : const RealInf))
+    {
+        return cmp(o);
+    }
+
+    RealInf opBinaryRight(string op, T)(auto ref const T lhs) const pure nothrow @safe
+        if ((op == "+" || op == "-" || op == "*" || op == "/") && (is(T == long) || is(T == int)))
+    {
+        RealInf a = fromLong(cast(long) lhs, prec);
+        return a.opBinary!op(this);
+    }
+
 }
