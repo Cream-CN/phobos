@@ -6008,3 +6008,240 @@ Expr series(Expr e, Expr x, Expr x0, int n = 6) { return seriesExpr(e, x, x0, n)
 Expr series(Expr e, Expr x, long x0, int n = 6) { return seriesExpr(e, x, x0, n); }
 
 //===----------------------------------------------------------------------===//
+// LaTeX and structural printers
+//===----------------------------------------------------------------------===//
+
+private string renderLatex(Expr e, int parentPrec)
+{
+    if (e is null)
+        return "\\mathrm{null}";
+    switch (e.kind)
+    {
+        case Kind.integer:
+            return e.num.toString();
+        case Kind.rational:
+        {
+            string sign = e.num.isNegative() ? "-" : "";
+            Bigint4dpp n = e.num.isNegative() ? -e.num : e.num;
+            return sign ~ "\\frac{" ~ n.toString() ~ "}{" ~ e.den.toString() ~ "}";
+        }
+        case Kind.symbol:
+        {
+            if (e.name.length == 1)
+                return e.name;
+            // Multi-character symbol names are upright text.
+            return "\\mathrm{" ~ e.name ~ "}";
+        }
+        case Kind.constant:
+        {
+            if (e.name == "pi")
+                return "\\pi";
+            if (e.name == "E")
+                return "e";
+            if (e.name == "I")
+                return "i";
+            return e.name;
+        }
+        case Kind.add:
+        {
+            string outv;
+            bool first = true;
+            // Print higher-degree terms first and constants last (SymPy order).
+            Expr[] ordered;
+            foreach (i; 0 .. e.args.length)
+                ordered ~= e.args[e.args.length - 1 - i];
+            foreach (t; ordered)
+            {
+                SplitTerm s = splitCoeff(t);
+                Rat absC = ratSign(s.coeff) < 0 ? ratNeg(s.coeff) : copyRat(s.coeff);
+                Expr body = buildTerm(absC, s.rest);
+                string piece = renderLatex(body, 1);
+                if (first)
+                {
+                    if (ratSign(s.coeff) < 0)
+                        outv ~= "-";
+                    outv ~= piece;
+                    first = false;
+                }
+                else
+                {
+                    outv ~= ratSign(s.coeff) < 0 ? " - " : " + ";
+                    outv ~= piece;
+                }
+            }
+            if (parentPrec > 1)
+                return "\\left(" ~ outv ~ "\\right)";
+            return outv;
+        }
+        case Kind.mul:
+        {
+            // Split into numerator and denominator factor lists.
+            Rat coeff = Rat.one();
+            size_t start = 0;
+            if (e.args.length > 0 && isNumberNode(e.args[0]))
+            {
+                numericRat(e.args[0], coeff);
+                start = 1;
+            }
+            Expr[] numFactors;
+            Expr[] denFactors;
+            foreach (i; start .. e.args.length)
+            {
+                Expr f = e.args[i];
+                Expr invBase, invExp;
+                if (isNegativePowFactor(f, invBase, invExp))
+                {
+                    if (invExp is null)
+                        denFactors ~= invBase;
+                    else
+                        denFactors ~= powRaw(invBase, invExp);
+                }
+                else
+                    numFactors ~= f;
+            }
+            bool negative = ratSign(coeff) < 0;
+            Rat absCoeff = negative ? ratNeg(coeff) : copyRat(coeff);
+            string[] numParts;
+            if (absCoeff.n.cmpSi(1) != 0 || numFactors.length == 0)
+                if (!(absCoeff.n.cmpSi(1) == 0 && numFactors.length > 0))
+                    numParts ~= absCoeff.n.toString();
+            foreach (f; numFactors)
+                numParts ~= renderLatex(f, 2);
+            if (numParts.length == 0)
+                numParts ~= "1";
+            string[] denParts;
+            if (absCoeff.d.cmpSi(1) != 0)
+                denParts ~= absCoeff.d.toString();
+            foreach (f; denFactors)
+                denParts ~= renderLatex(f, 0);
+
+            string joinParts(string[] parts, string sep)
+            {
+                string r;
+                foreach (i, p; parts)
+                {
+                    if (i)
+                        r ~= sep;
+                    r ~= p;
+                }
+                return r;
+            }
+            string nstr = joinParts(numParts, " ");
+            string outv;
+            if (denParts.length > 0)
+            {
+                string dstr = joinParts(denParts, " ");
+                outv = "\\frac{" ~ nstr ~ "}{" ~ dstr ~ "}";
+            }
+            else
+            {
+                outv = nstr;
+            }
+            if (negative)
+                outv = "-" ~ outv;
+            if (parentPrec > 1 && denParts.length == 0 && numParts.length > 1)
+                return "\\left(" ~ outv ~ "\\right)";
+            return outv;
+        }
+        case Kind.pow:
+        {
+            Expr base = e.args[0];
+            Expr exp = e.args[1];
+            Rat er;
+            if (numericRat(exp, er) && er.d.cmpSi(2) == 0 && er.n.cmpSi(1) == 0)
+                return "\\sqrt{" ~ renderLatex(base, 0) ~ "}";
+            if (numericRat(exp, er) && er.d.cmpSi(2) == 0 && er.n.cmpSi(-1) == 0)
+                return "\\frac{1}{\\sqrt{" ~ renderLatex(base, 0) ~ "}}";
+            string es = renderLatex(exp, 0);
+            if (base.kind == Kind.add || base.kind == Kind.mul)
+            {
+                string b = renderLatex(base, 0);
+                return "\\left(" ~ b ~ "\\right)^{" ~ es ~ "}";
+            }
+            return renderLatex(base, 4) ~ "^{" ~ es ~ "}";
+        }
+        case Kind.func:
+        {
+            string nm = e.name;
+            string argStr;
+            foreach (i, a; e.args)
+            {
+                if (i)
+                    argStr ~= ", ";
+                argStr ~= renderLatex(a, 0);
+            }
+            if (e.args.length == 1)
+            {
+                if (nm == "abs")
+                    return "\\left|" ~ argStr ~ "\\right|";
+                if (nm == "sin" || nm == "cos" || nm == "tan" || nm == "cot" ||
+                    nm == "sec" || nm == "csc" || nm == "asin" || nm == "acos" ||
+                    nm == "atan" || nm == "sinh" || nm == "cosh" || nm == "tanh" ||
+                    nm == "exp" || nm == "log" || nm == "ln" || nm == "sqrt")
+                {
+                    string cmd = nm == "ln" ? "\\log" : "\\" ~ nm;
+                    return cmd ~ "\\left(" ~ argStr ~ "\\right)";
+                }
+            }
+            return "\\operatorname{" ~ nm ~ "}\\left(" ~ argStr ~ "\\right)";
+        }
+        default:
+            return "";
+    }
+    return "";
+}
+
+private string renderSrepr(Expr e)
+{
+    switch (e.kind)
+    {
+        case Kind.integer:
+            return "Integer(" ~ e.num.toString() ~ ")";
+        case Kind.rational:
+            return "Rational(" ~ e.num.toString() ~ ", " ~ e.den.toString() ~ ")";
+        case Kind.symbol:
+            return "Symbol('" ~ e.name ~ "')";
+        case Kind.constant:
+            return e.name;
+        case Kind.add:
+        {
+            string outv = "Add(";
+            foreach (i, a; e.args)
+            {
+                if (i)
+                    outv ~= ", ";
+                outv ~= renderSrepr(a);
+            }
+            return outv ~ ")";
+        }
+        case Kind.mul:
+        {
+            string outv = "Mul(";
+            foreach (i, a; e.args)
+            {
+                if (i)
+                    outv ~= ", ";
+                outv ~= renderSrepr(a);
+            }
+            return outv ~ ")";
+        }
+        case Kind.pow:
+            return "Pow(" ~ renderSrepr(e.args[0]) ~ ", " ~ renderSrepr(e.args[1]) ~ ")";
+        case Kind.func:
+        {
+            string outv = e.name ~ "(";
+            foreach (i, a; e.args)
+            {
+                if (i)
+                    outv ~= ", ";
+                outv ~= renderSrepr(a);
+            }
+            return outv ~ ")";
+        }
+        default:
+            return "";
+    }
+    return "";
+}
+
+//===----------------------------------------------------------------------===//
