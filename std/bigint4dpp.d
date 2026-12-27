@@ -899,14 +899,12 @@ public:
 
     void add(const ref Bigint4dpp other) pure nothrow @safe
     {
-        auto rhs = copyOf(other);
-        addSigned(rhs, false);
+        addSigned(other, false);
     }
 
     void sub(const ref Bigint4dpp other) pure nothrow @safe
     {
-        auto rhs = copyOf(other);
-        addSigned(rhs, true);
+        addSigned(other, true);
     }
 
     void mul(const ref Bigint4dpp other) pure nothrow @safe
