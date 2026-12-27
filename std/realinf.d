@@ -157,4 +157,162 @@ struct RealInf
         return fromBigint(Bigint4dpp.fromUlong(v), precisionBits);
     }
 
+    static RealInf fromDouble(double v, size_t precisionBits = 256) @trusted
+    {
+        ulong bits;
+        memcpy(&bits, &v, 8);
+        bool negative = (bits >> 63) != 0;
+        uint expBits = cast(uint)((bits >> 52) & 0x7FF);
+        ulong frac = bits & ((1UL << 52) - 1);
+        if (expBits == 0x7FF)
+        {
+            if (frac != 0)
+                return nan(precisionBits);
+            return infinity(negative, precisionBits);
+        }
+        if (expBits == 0 && frac == 0)
+            return zero(precisionBits);
+        ulong m;
+        long e;
+        if (expBits == 0)
+        {
+            m = frac;
+            e = -1074;
+        }
+        else
+        {
+            m = frac | (1UL << 52);
+            e = cast(long) expBits - 1023 - 52;
+        }
+        return makeNormalized(precisionBits, Bigint4dpp.fromUlong(m), e, negative);
+    }
+
+    /// Parses decimal scientific notation (e.g. "-1.25e-3"), "inf" or "nan".
+    static RealInf fromString(const(char)[] s, size_t precisionBits = 256) pure @safe
+    {
+        size_t i = 0;
+        while (i < s.length && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r'))
+            ++i;
+        size_t end = s.length;
+        while (end > i && (s[end - 1] == ' ' || s[end - 1] == '\t' || s[end - 1] == '\n' || s[end - 1] == '\r'))
+            --end;
+        if (i >= end)
+            throw new RealInfException("RealInf: empty string");
+        auto t = s[i .. end];
+        bool negative = false;
+        if (t[0] == '+' || t[0] == '-')
+        {
+            negative = t[0] == '-';
+            t = t[1 .. $];
+        }
+        if (t == "inf" || t == "infinity" || t == "INF" || t == "Inf")
+            return infinity(negative, precisionBits);
+        if (t == "nan" || t == "NaN" || t == "NAN")
+            return nan(precisionBits);
+        if (t.length == 0)
+            throw new RealInfException("RealInf: invalid number");
+
+        char[] digits;
+        long fracDigits = 0;
+        bool seenDot = false;
+        long explicitExp = 0;
+        bool seenExp = false;
+        size_t pos = 0;
+        while (pos < t.length)
+        {
+            char c = t[pos];
+            if (c >= '0' && c <= '9')
+            {
+                digits ~= c;
+                if (seenDot)
+                    ++fracDigits;
+                ++pos;
+            }
+            else if (c == '.' && !seenDot && !seenExp)
+            {
+                seenDot = true;
+                ++pos;
+            }
+            else if ((c == 'e' || c == 'E') && !seenExp && digits.length > 0)
+            {
+                seenExp = true;
+                ++pos;
+                bool eneg = false;
+                if (pos < t.length && (t[pos] == '+' || t[pos] == '-'))
+                {
+                    eneg = t[pos] == '-';
+                    ++pos;
+                }
+                if (pos >= t.length || t[pos] < '0' || t[pos] > '9')
+                    throw new RealInfException("RealInf: invalid exponent");
+                ulong ev = 0;
+                while (pos < t.length && t[pos] >= '0' && t[pos] <= '9')
+                {
+                    ev = ev * 10 + cast(ulong)(t[pos] - '0');
+                    if (ev > 1_000_000_000UL)
+                        throw new RealInfException("RealInf: exponent out of range");
+                    ++pos;
+                }
+                explicitExp = eneg ? -cast(long) ev : cast(long) ev;
+            }
+            else
+            {
+                throw new RealInfException("RealInf: invalid character in number");
+            }
+        }
+        if (digits.length == 0)
+            throw new RealInfException("RealInf: no digits in number");
+        long dexp = explicitExp - fracDigits;
+        if (dexp > POW10_LIMIT || dexp < -POW10_LIMIT)
+            throw new RealInfException("RealInf: decimal exponent out of range");
+        Bigint4dpp num = Bigint4dpp.fromString(digits, 10);
+        if (num.isZero())
+            return zero(precisionBits);
+        Bigint4dpp den = Bigint4dpp(1);
+        long binExp = dexp;
+        if (dexp >= 0)
+        {
+            Bigint4dpp p5 = pow5(cast(ulong) dexp);
+            num.mul(p5);
+        }
+        else
+        {
+            den = pow5(cast(ulong)(-dexp));
+        }
+
+        // Scale the rational num/den to roughly precisionBits + 4 mantissa bits.
+        size_t target = (precisionBits < 2 ? 2 : precisionBits) + 4;
+        long blNum = cast(long) num.bitLength();
+        long blDen = cast(long) den.bitLength();
+        long S = cast(long) target - (blNum - blDen);
+        Bigint4dpp q;
+        bool remNonZero = false;
+        if (S >= 0)
+        {
+            Bigint4dpp n2 = num;
+            n2.mul2Exp(cast(size_t) S);
+            Bigint4dpp q2, r2;
+            n2.tdivQR(den, q2, r2);
+            q = q2;
+            remNonZero = !r2.isZero();
+        }
+        else
+        {
+            Bigint4dpp d2 = den;
+            d2.mul2Exp(cast(size_t)(-S));
+            Bigint4dpp q2, r2;
+            num.tdivQR(d2, q2, r2);
+            q = q2;
+            remNonZero = !r2.isZero();
+        }
+        if (remNonZero)
+            q.addUi(1); // sticky marker below the guard bits
+        return makeNormalized(precisionBits, q, binExp - S, negative);
+    }
+
+    static RealInf fromDecimal(const(char)[] s, size_t precisionBits = 256) pure @safe
+    {
+        return fromString(s, precisionBits);
+    }
+
 }
