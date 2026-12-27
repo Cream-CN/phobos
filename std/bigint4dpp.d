@@ -2152,4 +2152,95 @@ public:
             static assert(false, "unsupported unary operator " ~ op);
     }
 
+    private Bigint4dpp rhsAsBigint(T)(T rhs) const pure nothrow @safe
+    {
+        static if (is(T == BigintX))
+            return rhs.interpretation();
+        else static if (is(T == Bigint4dpp))
+            return rhs;
+        else static if (isBuiltinInt!T())
+            return Bigint4dpp(rhs);
+        else
+            static assert(false, "unsupported BigintX operand");
+    }
+
+    BigintX opBinary(string op, T)(T rhs) const pure nothrow @safe
+    {
+        Bigint4dpp a = interpretation();
+        Bigint4dpp b = rhsAsBigint(rhs);
+        Bigint4dpp rr;
+        static if (op == "+")
+            rr = a.opBinary!"+"(b);
+        else static if (op == "-")
+            rr = a.opBinary!"-"(b);
+        else static if (op == "*")
+            rr = a.opBinary!"*"(b);
+        else static if (op == "/")
+            rr = a.opBinary!"/"(b);
+        else static if (op == "%")
+            rr = a.opBinary!"%"(b);
+        else static if (op == "&")
+            rr = value.opBinary!"&"(rhsAsRaw(rhs));
+        else static if (op == "|")
+            rr = value.opBinary!"|"(rhsAsRaw(rhs));
+        else static if (op == "^")
+            rr = value.opBinary!"^"(rhsAsRaw(rhs));
+        else static if (op == "<<")
+        {
+            rr = Bigint4dpp.copyOf(value);
+            if (b.isNegative() || !b.fitsUlong() || b.toUlong() >= Bits)
+                rr = Bigint4dpp.zero();
+            else
+                rr.mul2Exp(cast(size_t) b.toUlong());
+        }
+        else static if (op == ">>")
+        {
+            size_t n = (b.isNegative() || !b.fitsUlong()) ? size_t.max : cast(size_t) b.toUlong();
+            static if (Signed)
+            {
+                Bigint4dpp sv = interpretation();
+                if (n >= Bits)
+                    rr = sv.isNegative() ? Bigint4dpp(-1) : Bigint4dpp.zero();
+                else
+                {
+                    Bigint4dpp tmp = sv;
+                    if (sv.isNegative() && sv.hasLowBits(n))
+                        tmp.fdivQ2Exp(n);
+                    else
+                        tmp.tdivQ2Exp(n);
+                    rr = tmp;
+                }
+            }
+            else
+            {
+                rr = Bigint4dpp.copyOf(value);
+                if (n >= Bits)
+                    rr = Bigint4dpp.zero();
+                else
+                    rr.tdivQ2Exp(n);
+            }
+        }
+        else static assert(false, "unsupported BigintX operator " ~ op);
+        return fromBigint(rr);
+    }
+
+    private Bigint4dpp rhsAsRaw(T)(T rhs) const pure nothrow @safe
+    {
+        static if (is(T == BigintX))
+            return Bigint4dpp.copyOf(rhs.value);
+        else static if (is(T == Bigint4dpp))
+            return rhs;
+        else static if (isBuiltinInt!T())
+            return Bigint4dpp(rhs);
+        else
+            static assert(false, "unsupported BigintX operand");
+    }
+
+    ref BigintX opOpAssign(string op, T)(T rhs) pure nothrow @safe
+    {
+        BigintX r = opBinary!op(rhs);
+        this.value = r.value;
+        return this;
+    }
+
 }
