@@ -1021,4 +1021,170 @@ public:
         return divisible(t);
     }
 
+    void negAbs() pure nothrow @safe
+    {
+        negate();
+    }
+
+    void powUi(ulong exp) pure nothrow @safe
+    {
+        Bigint4dpp base = this;
+        Bigint4dpp result = Bigint4dpp(1);
+        while (exp != 0)
+        {
+            if (exp & 1)
+                result.mul(base);
+            exp >>= 1;
+            if (exp != 0)
+                base.mul(base);
+        }
+        this = result;
+    }
+
+    void uiPow(ulong base, ulong exp) pure nothrow @safe
+    {
+        this = Bigint4dpp.fromUlong(base);
+        powUi(exp);
+    }
+
+    void mul2Exp(size_t bits) pure nothrow @safe
+    {
+        if (d.length == 0 || bits == 0)
+            return;
+        size_t wordShift = bits >> 5;
+        uint bitShift = cast(uint)(bits & 31);
+        size_t newLen = d.length + wordShift + (bitShift ? 1 : 0);
+        auto r = new uint[newLen];
+        if (bitShift == 0)
+        {
+            r[wordShift .. wordShift + d.length] = d[];
+        }
+        else
+        {
+            uint carry = 0;
+            foreach (i; 0 .. d.length)
+            {
+                ulong cur = (cast(ulong) d[i] << bitShift) | carry;
+                r[wordShift + i] = cast(uint) cur;
+                carry = cast(uint)(cur >> 32);
+            }
+            r[wordShift + d.length] = carry;
+        }
+        take(r, neg);
+    }
+
+    void tdivQ2Exp(size_t bits) pure nothrow @safe
+    {
+        if (d.length == 0 || bits == 0)
+            return;
+        size_t wordShift = bits >> 5;
+        uint bitShift = cast(uint)(bits & 31);
+        if (wordShift >= d.length)
+        {
+            clear();
+            return;
+        }
+        size_t newLen = d.length - wordShift;
+        auto r = new uint[newLen];
+        if (bitShift == 0)
+        {
+            r[] = d[wordShift .. $];
+        }
+        else
+        {
+            foreach (i; 0 .. newLen)
+            {
+                ulong cur = d[wordShift + i] >> bitShift;
+                if (wordShift + i + 1 < d.length)
+                    cur |= cast(ulong) d[wordShift + i + 1] << (32 - bitShift);
+                r[i] = cast(uint) cur;
+            }
+        }
+        take(r, neg);
+    }
+
+    void fdivQ2Exp(size_t bits) pure nothrow @safe
+    {
+        if (d.length == 0 || bits == 0)
+            return;
+        bool dropped = hasLowBits(bits);
+        tdivQ2Exp(bits);
+        if (neg && dropped)
+            subUi(1);
+    }
+
+    bool hasLowBits(size_t bits) const pure nothrow @safe
+    {
+        if (bits == 0)
+            return false;
+        size_t fullWords = bits >> 5;
+        uint remBits = cast(uint)(bits & 31);
+        size_t lim = fullWords < d.length ? fullWords : d.length;
+        foreach (i; 0 .. lim)
+            if (d[i] != 0)
+                return true;
+        if (remBits != 0 && fullWords < d.length)
+        {
+            uint mask = (1u << remBits) - 1;
+            if ((d[fullWords] & mask) != 0)
+                return true;
+        }
+        return false;
+    }
+
+    void sqrtRem(out Bigint4dpp rsqrt, out Bigint4dpp rrem) const pure nothrow @safe
+    {
+        assert(!neg, "Bigint4dpp: square root of negative value");
+        if (d.length == 0)
+        {
+            rsqrt = Bigint4dpp.zero();
+            rrem = Bigint4dpp.zero();
+            return;
+        }
+        // Newton iteration on x = floor(sqrt(n)).
+        Bigint4dpp x = Bigint4dpp(1);
+        x.mul2Exp((bitLength() + 1) / 2);
+        Bigint4dpp n = copyOf(this);
+        while (true)
+        {
+            Bigint4dpp q = n.tdivQ(x);
+            q.add(x);
+            q.tdivQ2Exp(1);
+            if (q.cmp(x) >= 0)
+                break;
+            x = q;
+        }
+        while (true)
+        {
+            Bigint4dpp sq = x;
+            sq.mul(x);
+            if (sq.cmp(n) > 0)
+            {
+                x.subUi(1);
+                continue;
+            }
+            Bigint4dpp sq1 = x;
+            sq1.addUi(1);
+            sq1.mul(sq1);
+            if (sq1.cmp(n) <= 0)
+            {
+                x.addUi(1);
+                continue;
+            }
+            break;
+        }
+        rsqrt = x;
+        Bigint4dpp sq = x;
+        sq.mul(x);
+        rrem = n;
+        rrem.sub(sq);
+    }
+
+    Bigint4dpp sqrt() const pure nothrow @safe
+    {
+        Bigint4dpp q, r;
+        sqrtRem(q, r);
+        return q;
+    }
+
 }
