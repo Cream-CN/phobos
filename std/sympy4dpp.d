@@ -5555,3 +5555,205 @@ private RealInf evalToReal(Expr e)
     throw new SympyException("unsupported expression in evalf");
 }
 
+// Parse a scientific decimal string such as "-1.25e+3" into its significant
+// digits (without the decimal point), decimal exponent and sign.
+private void parseScientific(string s, out string digits, out long exp10, out bool negative)
+{
+    negative = false;
+    size_t i = 0;
+    if (i < s.length && (s[i] == '-' || s[i] == '+'))
+    {
+        negative = s[i] == '-';
+        ++i;
+    }
+    ptrdiff_t epos = findChar(s[i .. $], 'e');
+    if (epos < 0)
+        epos = findChar(s[i .. $], 'E');
+    string mant = s[i .. (epos < 0 ? $ : i + cast(size_t) epos)];
+    exp10 = 0;
+    if (epos >= 0)
+    {
+        string expPart = s[i + cast(size_t) epos + 1 .. $];
+        bool eneg = false;
+        size_t j = 0;
+        if (j < expPart.length && (expPart[j] == '+' || expPart[j] == '-'))
+        {
+            eneg = expPart[j] == '-';
+            ++j;
+        }
+        long ev = 0;
+        for (; j < expPart.length; ++j)
+            ev = ev * 10 + (expPart[j] - '0');
+        exp10 = eneg ? -ev : ev;
+    }
+    digits = "";
+    foreach (c; mant)
+        if (c >= '0' && c <= '9')
+            digits ~= c;
+    if (digits.length == 0)
+        digits = "0";
+}
+
+private string repeatCharAfter(string prefix, char c, size_t count)
+{
+    return prefix ~ repeatChar(c, count);
+}
+
+// Round a significant-digit string to `keep` digits.  Returns the rounded
+// digits (length `keep`, carry may extend it by one) and adjusts exp10.
+private string roundSigDigits(string digits, ref long exp10, long keep)
+{
+    if (keep <= 0)
+    {
+        // Rounding to zero significant digits is only called for tiny values;
+        // return a single zero digit.
+        if (digits.length > 0 && digits[0] >= '5')
+        {
+            exp10 = exp10 - keep + 1;
+            return "1";
+        }
+        return "0";
+    }
+    char[] d = new char[cast(size_t) keep];
+    foreach (i; 0 .. d.length)
+        d[i] = i < digits.length ? digits[i] : '0';
+    bool roundUp = digits.length > keep && digits[cast(size_t) keep] >= '5';
+    if (roundUp)
+    {
+        ptrdiff_t i = cast(ptrdiff_t) keep - 1;
+        while (i >= 0 && d[i] == '9')
+        {
+            d[i] = '0';
+            --i;
+        }
+        if (i < 0)
+        {
+            // 999... -> 1000...
+            exp10 += 1;
+            string outv = "1";
+            if (keep > 1)
+                outv ~= repeatChar('0', cast(size_t) keep - 1);
+            return outv;
+        }
+        d[i] = cast(char)(d[i] + 1);
+    }
+    return d.idup;
+}
+
+private string formatReal(RealInf value, int digits)
+{
+    if (digits < 1)
+        throw new SympyException("evalf digits must be positive");
+    if (digits > 90)
+        digits = 90;
+    if (value.isZero())
+    {
+        if (digits == 1)
+            return "0";
+        return "0." ~ repeatChar('0', cast(size_t) digits - 1);
+    }
+
+    bool negative = value.isNegative();
+    RealInf v = negative ? value.negated() : value;
+
+    // Obtain plenty of significant digits (enough for fixed formatting up to
+    // exponent +60 plus the requested precision), then round ourselves.
+    string fullDigits;
+    long exp10;
+    bool dummyNeg;
+    parseScientific(v.toDecimalString(170), fullDigits, exp10, dummyNeg);
+
+    string outv;
+    if (exp10 > 60 || exp10 < -60)
+    {
+        long keep = digits;
+        string rounded = roundSigDigits(fullDigits, exp10, keep);
+        // Carry may have produced keep+1 digits.
+        if (rounded.length > digits)
+        {
+            string trimmed = rounded[0 .. cast(size_t) digits];
+            rounded = trimmed;
+        }
+        outv = rounded[0 .. 1];
+        if (digits > 1)
+            outv ~= "." ~ rounded[1 .. cast(size_t) digits];
+        outv ~= "e";
+        outv ~= exp10 >= 0 ? "+" : "-";
+        outv ~= longToString(exp10 >= 0 ? exp10 : -exp10);
+    }
+    else
+    {
+        long decimals = cast(long) digits - 1 - exp10;
+        if (decimals < 0)
+            decimals = 0;
+        long intDigits = exp10 >= 0 ? exp10 + 1 : 0;
+        long keep = exp10 >= 0 ? intDigits + decimals : cast(long) digits;
+        string rounded = roundSigDigits(fullDigits, exp10, keep);
+        if (rounded.length > keep)
+        {
+            // Carry changed the integer digit count (e.g. 9.99 -> 10.0).
+            exp10 += 1;
+            intDigits = exp10 >= 0 ? exp10 + 1 : 0;
+            long newDecimals = cast(long) digits - 1 - exp10;
+            if (newDecimals < 0)
+                newDecimals = 0;
+            long newKeep = exp10 >= 0 ? intDigits + newDecimals : cast(long) digits;
+            if (rounded.length > newKeep)
+                rounded = rounded[0 .. cast(size_t) newKeep];
+            decimals = newDecimals;
+            keep = newKeep;
+        }
+        string frac;
+        if (decimals > 0)
+        {
+            long fracStart = intDigits;
+            foreach (i; fracStart .. fracStart + decimals)
+                frac ~= i < rounded.length ? rounded[cast(size_t) i] : '0';
+        }
+        if (exp10 < 0)
+        {
+            long zeros = -exp10 - 1;
+            string fracDigits;
+            long fracLen = decimals - zeros;
+            foreach (i; 0 .. fracLen)
+                fracDigits ~= i < rounded.length ? rounded[cast(size_t) i] : '0';
+            outv = "0." ~ repeatChar('0', cast(size_t) zeros) ~ fracDigits;
+        }
+        else
+        {
+            string intPart;
+            foreach (i; 0 .. intDigits)
+                intPart ~= i < rounded.length ? rounded[cast(size_t) i] : '0';
+            outv = intPart;
+            if (decimals > 0)
+                outv ~= "." ~ frac;
+        }
+    }
+    if (negative)
+        outv = "-" ~ outv;
+    return outv;
+}
+
+/// Evaluate a constant expression numerically to `digits` significant digits.
+string evalfString(Expr e, int digits = 15)
+{
+    if (!sympyIsConstant(e))
+    {
+        string[] syms = sympyFreeSymbols(e);
+        string msg = "evalf requires a constant expression; free symbols:";
+        foreach (s; syms)
+            msg ~= " " ~ s;
+        throw new SympyException(msg);
+    }
+    return formatReal(evalToReal(e), digits);
+}
+
+/// SymPy-style `N(expr, digits)`.
+string N(Expr e, int digits = 15) { return evalfString(e, digits); }
+
+/// SymPy-style `evalf(expr, digits)` / `expr.evalf(digits)`.
+string evalf(Expr e, int digits = 15) { return evalfString(e, digits); }
+string evalf(long v, int digits = 15) { return evalfString(integerNode(v), digits); }
+string N(long v, int digits = 15) { return evalfString(integerNode(v), digits); }
+
+//===----------------------------------------------------------------------===//
