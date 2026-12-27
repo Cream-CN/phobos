@@ -4596,3 +4596,224 @@ Expr subs(Expr e, string symbolName, Expr replacement)
 }
 
 private Expr diffImpl(Expr e, Expr sym)
+{
+    if (compareExpr(e, sym) == 0)
+        return integerNode(1);
+    switch (e.kind)
+    {
+        case Kind.integer:
+        case Kind.rational:
+        case Kind.constant:
+            return integerNode(0);
+        case Kind.symbol:
+            return integerNode(0);
+        case Kind.add:
+        {
+            Expr[] outv;
+            foreach (a; e.args)
+                outv ~= diffImpl(a, sym);
+            return addImpl(outv);
+        }
+        case Kind.mul:
+        {
+            Expr[] terms;
+            foreach (i, f; e.args)
+            {
+                Expr d = diffImpl(f, sym);
+                if (isZeroExpr(d))
+                    continue;
+                Expr[] factors;
+                factors ~= d;
+                foreach (j, g; e.args)
+                    if (j != i)
+                        factors ~= g;
+                terms ~= mulImpl(factors);
+            }
+            return addImpl(terms);
+        }
+        case Kind.pow:
+        {
+            Expr u = e.args[0];
+            Expr v = e.args[1];
+            const bool du = containsExpr(u, sym);
+            const bool dv = containsExpr(v, sym);
+            if (!du && !dv)
+                return integerNode(0);
+            if (du && !dv)
+            {
+                Expr factor = mulImpl([v, powerImpl(u, addImpl([v, integerNode(-1)]))]);
+                return mulImpl([factor, diffImpl(u, sym)]);
+            }
+            if (!du && dv)
+                return mulImpl([e, functionImpl("log", u), diffImpl(v, sym)]);
+            Expr inner = addImpl([
+                mulImpl([diffImpl(v, sym), functionImpl("log", u)]),
+                mulImpl([v, diffImpl(u, sym), powerImpl(u, integerNode(-1))]),
+            ]);
+            return mulImpl([e, inner]);
+        }
+        case Kind.func:
+        {
+            if (e.args.length != 1)
+                return func("Derivative", [e, sym]);
+            Expr u = e.args[0];
+            Expr du = diffImpl(u, sym);
+            if (e.name == "sin")
+                return mulImpl([functionImpl("cos", u), du]);
+            if (e.name == "cos")
+                return mulImpl([negExpr(functionImpl("sin", u)), du]);
+            if (e.name == "tan")
+            {
+                Expr sec2 = addImpl([powerImpl(functionImpl("tan", u), integerNode(2)), integerNode(1)]);
+                return mulImpl([sec2, du]);
+            }
+            if (e.name == "exp")
+                return mulImpl([e, du]);
+            if (e.name == "log")
+                return mulImpl([du, powerImpl(u, integerNode(-1))]);
+            if (e.name == "atan")
+                return mulImpl([du, powerImpl(addImpl([powerImpl(u, integerNode(2)), integerNode(1)]), integerNode(-1))]);
+            if (e.name == "sinh")
+                return mulImpl([functionImpl("cosh", u), du]);
+            if (e.name == "cosh")
+                return mulImpl([functionImpl("sinh", u), du]);
+            if (e.name == "tanh")
+            {
+                Expr sech2 = addImpl([integerNode(1), negExpr(powerImpl(functionImpl("tanh", u), integerNode(2)))]);
+                return mulImpl([sech2, du]);
+            }
+            return mulImpl([func("Derivative", [e, sym]), du]);
+        }
+        default:
+            return integerNode(0);
+    }
+    return integerNode(0);
+}
+
+/// Differentiate `e` `order` times with respect to `variable`.
+Expr diffExpr(Expr e, Expr variable, uint order = 1)
+{
+    Expr cur = e;
+    foreach (_; 0 .. order)
+        cur = diffImpl(cur, variable);
+    return cur;
+}
+
+Expr diff(Expr e, Expr variable, uint order = 1) { return diffExpr(e, variable, order); }
+Expr diff(Expr e, string symbolName, uint order = 1) { return diffExpr(e, symbol(symbolName), order); }
+
+//--- symbolic polynomial collection (coefficients may depend on other vars) ---
+
+private struct SymCoeff
+{
+    int deg;
+    Expr coeff;
+}
+
+private bool symCoeffGet(SymCoeff[] list, int deg, out Expr coeff)
+{
+    foreach (sc; list)
+    {
+        if (sc.deg == deg)
+        {
+            coeff = sc.coeff;
+            return true;
+        }
+    }
+    coeff = null;
+    return false;
+}
+
+private void symCoeffSet(ref SymCoeff[] list, int deg, Expr coeff)
+{
+    foreach (i, sc; list)
+    {
+        if (sc.deg == deg)
+        {
+            if (isZeroExpr(coeff))
+                list = list[0 .. i] ~ list[i + 1 .. $];
+            else
+                list[i].coeff = coeff;
+            return;
+        }
+    }
+    if (isZeroExpr(coeff))
+        return;
+    SymCoeff sc;
+    sc.deg = deg;
+    sc.coeff = coeff;
+    size_t pos = 0;
+    while (pos < list.length && list[pos].deg < deg)
+        ++pos;
+    list = list[0 .. pos] ~ [sc] ~ list[pos .. $];
+}
+
+private bool collectPolySymbolic(Expr input, Expr x, out SymCoeff[] coeffs)
+{
+    coeffs = null;
+    Expr e = expandImpl(input);
+    Expr[] terms = e.kind == Kind.add ? e.args : [e];
+    foreach (t; terms)
+    {
+        SplitTerm s = splitCoeff(t);
+        int deg = 0;
+        Expr[] nonX;
+        if (s.rest !is null)
+        {
+            Expr[] factors = s.rest.kind == Kind.mul ? s.rest.args : [s.rest];
+            foreach (f; factors)
+            {
+                if (compareExpr(f, x) == 0)
+                {
+                    ++deg;
+                    continue;
+                }
+                if (f.kind == Kind.pow && compareExpr(f.args[0], x) == 0)
+                {
+                    Bigint4dpp n;
+                    if (!asIntegerValue(f.args[1], n) || n.isNegative())
+                        return false;
+                    if (n.bitLength() > 21)
+                        return false;
+                    deg += cast(int) n.toLong();
+                    continue;
+                }
+                if (containsExpr(f, x))
+                    return false;
+                nonX ~= f;
+            }
+        }
+        Expr coeff = buildTerm(s.coeff, mulImpl(nonX));
+        Expr existing;
+        if (symCoeffGet(coeffs, deg, existing))
+            symCoeffSet(coeffs, deg, addImpl([existing, coeff]));
+        else
+            symCoeffSet(coeffs, deg, coeff);
+    }
+    return true;
+}
+
+private bool linearDecompose(Expr e, Expr x, out Expr a, out Expr b)
+{
+    SymCoeff[] coeffs;
+    if (!collectPolySymbolic(e, x, coeffs))
+        return false;
+    foreach (sc; coeffs)
+    {
+        if (sc.deg < 0 || sc.deg > 1)
+            return false;
+        if (containsExpr(sc.coeff, x))
+            return false;
+    }
+    a = integerNode(0);
+    b = integerNode(0);
+    foreach (sc; coeffs)
+    {
+        if (sc.deg == 1)
+            a = sc.coeff;
+        else if (sc.deg == 0)
+            b = sc.coeff;
+    }
+    return !isZeroExpr(a);
+}
+
