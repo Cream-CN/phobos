@@ -4483,3 +4483,116 @@ Poly as_poly(Expr e, Expr x) { return new Poly(e, x); }
 Poly as_poly(Expr e, string symbolName) { return new Poly(e, symbolName); }
 
 //===----------------------------------------------------------------------===//
+// Substitution, calculus and equation solving
+//===----------------------------------------------------------------------===//
+
+private Expr subsManyImpl(Expr e, Expr[string] replacements)
+{
+    if (e is null)
+        return e;
+    if (e.kind == Kind.symbol)
+    {
+        if (auto p = e.name in replacements)
+            return *p;
+        return e;
+    }
+    switch (e.kind)
+    {
+        case Kind.integer:
+        case Kind.rational:
+        case Kind.constant:
+            return e;
+        case Kind.add:
+        {
+            Expr[] outv;
+            foreach (a; e.args)
+                outv ~= subsManyImpl(a, replacements);
+            return addImpl(outv);
+        }
+        case Kind.mul:
+        {
+            Expr[] outv;
+            foreach (a; e.args)
+                outv ~= subsManyImpl(a, replacements);
+            return mulImpl(outv);
+        }
+        case Kind.pow:
+            return powerImpl(subsManyImpl(e.args[0], replacements),
+                             subsManyImpl(e.args[1], replacements));
+        case Kind.func:
+        {
+            Expr[] args;
+            foreach (a; e.args)
+                args ~= subsManyImpl(a, replacements);
+            if (args.length == 1)
+                return functionImpl(e.name, args[0]);
+            auto outv = makeNode(Kind.func);
+            outv.name = e.name;
+            outv.args = args;
+            return outv;
+        }
+        default:
+            return e;
+    }
+}
+
+private Expr subsImpl(Expr e, Expr oldExpr, Expr replacement)
+{
+    if (e is null)
+        return e;
+    if (compareExpr(e, oldExpr) == 0)
+        return replacement;
+    switch (e.kind)
+    {
+        case Kind.integer:
+        case Kind.rational:
+        case Kind.symbol:
+        case Kind.constant:
+            return e;
+        case Kind.add:
+        {
+            Expr[] outv;
+            foreach (a; e.args)
+                outv ~= subsImpl(a, oldExpr, replacement);
+            return addImpl(outv);
+        }
+        case Kind.mul:
+        {
+            Expr[] outv;
+            foreach (a; e.args)
+                outv ~= subsImpl(a, oldExpr, replacement);
+            return mulImpl(outv);
+        }
+        case Kind.pow:
+            return powerImpl(subsImpl(e.args[0], oldExpr, replacement),
+                             subsImpl(e.args[1], oldExpr, replacement));
+        case Kind.func:
+        {
+            Expr[] args;
+            foreach (a; e.args)
+                args ~= subsImpl(a, oldExpr, replacement);
+            if (args.length == 1)
+                return functionImpl(e.name, args[0]);
+            auto outv = makeNode(Kind.func);
+            outv.name = e.name;
+            outv.args = args;
+            return outv;
+        }
+        default:
+            return e;
+    }
+    return e;
+}
+
+/// Substitute one expression for another.
+Expr subs(Expr e, Expr oldExpr, Expr replacement)
+{
+    return subsImpl(e, oldExpr, replacement);
+}
+
+Expr subs(Expr e, string symbolName, Expr replacement)
+{
+    return subsImpl(e, symbol(symbolName), replacement);
+}
+
+private Expr diffImpl(Expr e, Expr sym)
