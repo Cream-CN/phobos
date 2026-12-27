@@ -763,3 +763,220 @@ private bool isOneExpr(Expr e)
 }
 
 //===----------------------------------------------------------------------===//
+// Canonical ordering
+//===----------------------------------------------------------------------===//
+
+private int functionPriority(string name)
+{
+    if (name == "exp") return 10;
+    if (name == "log") return 11;
+    if (name == "sin") return 20;
+    if (name == "cos") return 21;
+    if (name == "tan") return 22;
+    if (name == "asin") return 23;
+    if (name == "acos") return 24;
+    if (name == "atan") return 25;
+    if (name == "sinh") return 30;
+    if (name == "cosh") return 31;
+    if (name == "tanh") return 32;
+    if (name == "abs") return 40;
+    return 100;
+}
+
+private bool symbolPowerKey(Expr e, out string nm, out Rat exponent, out Rat coefficient)
+{
+    if (e !is null && e.kind == Kind.symbol)
+    {
+        nm = e.name;
+        exponent = Rat.one();
+        coefficient = Rat.one();
+        return true;
+    }
+    if (e !is null && e.kind == Kind.pow && e.args[0].kind == Kind.symbol)
+    {
+        Rat er;
+        if (numericRat(e.args[1], er))
+        {
+            nm = e.args[0].name;
+            exponent = er;
+            coefficient = Rat.one();
+            return true;
+        }
+    }
+    if (e !is null && e.kind == Kind.mul && e.args.length == 2 &&
+        isNumberNode(e.args[0]))
+    {
+        Rat c;
+        numericRat(e.args[0], c);
+        Expr rest = e.args[1];
+        if (rest.kind == Kind.symbol)
+        {
+            nm = rest.name;
+            exponent = Rat.one();
+            coefficient = c;
+            return true;
+        }
+        if (rest.kind == Kind.pow && rest.args[0].kind == Kind.symbol)
+        {
+            Rat er;
+            if (numericRat(rest.args[1], er))
+            {
+                nm = rest.args[0].name;
+                exponent = er;
+                coefficient = c;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+private int kindRank(Expr e)
+{
+    switch (e.kind)
+    {
+        case Kind.integer:
+        case Kind.rational:
+            return 0;
+        case Kind.constant:
+            return 1;
+        case Kind.symbol:
+            return 2;
+        case Kind.pow:
+        {
+            string n;
+            Rat exp, c;
+            if (symbolPowerKey(e, n, exp, c))
+                return 2;
+            return 5;
+        }
+        case Kind.func:
+            return 4;
+        case Kind.mul:
+        {
+            string n;
+            Rat exp, c;
+            if (symbolPowerKey(e, n, exp, c))
+                return 2;
+            return 3;
+        }
+        case Kind.add:
+            return 6;
+        default:
+            return 7;
+    }
+}
+
+private int compareExpr(Expr a, Expr b)
+{
+    if (a is b)
+        return 0;
+    if (a is null)
+        return -1;
+    if (b is null)
+        return 1;
+
+    const int ra = kindRank(a);
+    const int rb = kindRank(b);
+    if (ra != rb)
+        return ra < rb ? -1 : 1;
+
+    if (isNumberNode(a) && isNumberNode(b))
+    {
+        Rat x, y;
+        numericRat(a, x);
+        numericRat(b, y);
+        return ratCmp(x, y);
+    }
+
+    if (ra == 2)
+    {
+        string an, bn;
+        Rat ae, be, ac, bc;
+        if (symbolPowerKey(a, an, ae, ac) && symbolPowerKey(b, bn, be, bc))
+        {
+            if (an != bn)
+                return an < bn ? -1 : 1;
+            int ce = ratCmp(ae, be);
+            if (ce != 0)
+                return ce;
+            return ratCmp(ac, bc);
+        }
+    }
+
+    if (a.kind == Kind.constant || a.kind == Kind.symbol)
+    {
+        if (a.name != b.name)
+            return a.name < b.name ? -1 : 1;
+    }
+
+    if (a.kind == Kind.func && b.kind == Kind.func)
+    {
+        const int pa = functionPriority(a.name);
+        const int pb = functionPriority(b.name);
+        if (pa != pb)
+            return pa < pb ? -1 : 1;
+        if (a.name != b.name)
+            return a.name < b.name ? -1 : 1;
+    }
+
+    if (a.kind == Kind.pow && b.kind == Kind.pow)
+    {
+        int c = compareExpr(a.args[0], b.args[0]);
+        if (c != 0)
+            return c;
+        return compareExpr(a.args[1], b.args[1]);
+    }
+
+    // Add terms are stored with the numeric constant first and symbolic
+    // terms after it; SymPy compares sums starting from the leading symbolic
+    // term, so compare in reverse.
+    if (a.kind == Kind.add && b.kind == Kind.add)
+    {
+        size_t ia = a.args.length;
+        size_t ib = b.args.length;
+        while (ia > 0 && ib > 0)
+        {
+            --ia;
+            --ib;
+            int c = compareExpr(a.args[ia], b.args[ib]);
+            if (c != 0)
+                return c;
+        }
+        if (a.args.length != b.args.length)
+            return a.args.length < b.args.length ? -1 : 1;
+        return 0;
+    }
+
+    if (a.args.length != b.args.length)
+        return a.args.length < b.args.length ? -1 : 1;
+    foreach (i; 0 .. a.args.length)
+    {
+        int c = compareExpr(a.args[i], b.args[i]);
+        if (c != 0)
+            return c;
+    }
+    return 0;
+}
+
+private bool exprLess(Expr a, Expr b)
+{
+    return compareExpr(a, b) < 0;
+}
+
+private void insertionSortExprs(Expr[] arr)
+{
+    for (size_t i = 1; i < arr.length; ++i)
+    {
+        Expr key = arr[i];
+        size_t j = i;
+        while (j > 0 && exprLess(key, arr[j - 1]))
+        {
+            arr[j] = arr[j - 1];
+            --j;
+        }
+        arr[j] = key;
+    }
+}
+
+//===----------------------------------------------------------------------===//
