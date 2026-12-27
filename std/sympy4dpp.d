@@ -239,3 +239,142 @@ final class Expr
     }
 }
 
+/// Create a symbol, e.g. `symbol("x")`.
+Expr symbol(string name)
+{
+    auto c = CString(name);
+    return wrap(sp4d_symbol(c.ptr));
+}
+
+/// Alias for `symbol`.
+alias sym = symbol;
+
+/// Create an arbitrary-size integer from a decimal string.
+Expr integer(string decimal)
+{
+    auto c = CString(decimal);
+    return wrap(sp4d_integer_str(c.ptr));
+}
+
+/// Create an integer from `long`.
+Expr integer(long value)
+{
+    return wrap(sp4d_integer(value));
+}
+
+/// Create a normalized rational number from decimal strings.
+Expr rational(string numerator, string denominator)
+{
+    auto cNum = CString(numerator);
+    auto cDen = CString(denominator);
+    return wrap(sp4d_rational_str(cNum.ptr, cDen.ptr));
+}
+
+/// Create a normalized rational number.
+Expr rational(long numerator, long denominator)
+{
+    return rational(longToString(numerator), longToString(denominator));
+}
+
+/// Parse a SymPy-like expression (`2*x**2 + sin(x) - 1/2`, `sqrt(2)`, ...).
+Expr parse(string text)
+{
+    auto c = CString(text);
+    return wrap(sp4d_parse(c.ptr));
+}
+
+/// Alias for `parse`.
+alias S = parse;
+
+Expr add(Expr a, Expr b) { return a + b; }
+Expr sub(Expr a, Expr b) { return a - b; }
+Expr mul(Expr a, Expr b) { return a * b; }
+Expr div(Expr a, Expr b) { return a / b; }
+Expr pow(Expr base, Expr exponent) { return base ^^ exponent; }
+Expr pow(Expr base, long exponent) { return base ^^ exponent; }
+Expr neg(Expr a) { return -a; }
+
+/// Expand products and positive integer powers of sums.
+Expr expand(Expr e)
+{
+    return wrap(sp4d_expand(e.handle));
+}
+
+/// Factor polynomials over the rationals and extract common factors.
+Expr factor(Expr e)
+{
+    return wrap(sp4d_factor(e.handle));
+}
+
+/// Apply basic trigonometric identities and cancel rational functions.
+Expr simplify(Expr e)
+{
+    return wrap(sp4d_simplify(e.handle));
+}
+
+/// Cancel common polynomial factors in a rational expression.
+Expr cancel(Expr e)
+{
+    return wrap(sp4d_cancel(e.handle));
+}
+
+/// Differentiate `e` with respect to `variable`, optionally to `order`.
+Expr diff(Expr e, Expr variable, uint order = 1)
+{
+    return wrap(sp4d_diff(e.handle, variable.handle, order));
+}
+
+/// Indefinite integration with respect to `variable`.
+Expr integrate(Expr e, Expr variable)
+{
+    return wrap(sp4d_integrate(e.handle, variable.handle));
+}
+
+/// Substitute `variable` with `value` throughout `e`.
+Expr subs(Expr e, Expr variable, Expr value)
+{
+    return wrap(sp4d_subs(e.handle, variable.handle, value.handle));
+}
+
+/// Solve `e == 0` for `variable` (polynomial equations; solves linear,
+/// quadratic and rational-root factorable higher-degree equations).
+Expr[] solve(Expr e, Expr variable)
+{
+    sp4d_expr_list list = void;
+    if (sp4d_solve(e.handle, variable.handle, &list) != 0)
+    {
+        checkError();
+        throw new SympyException("solve failed");
+    }
+    scope (exit)
+        sp4d_expr_list_free(&list);
+
+    auto result = new Expr[list.count];
+    foreach (i; 0 .. list.count)
+    {
+        // Transfer ownership of each handle to its Expr wrapper; clearing the
+        // slot makes scope(exit) free only handles not yet wrapped.
+        result[i] = wrap(list.items[i]);
+        list.items[i] = null;
+    }
+    return result;
+}
+
+/// Numerically evaluate a constant expression to `digits` significant digits.
+string evalf(Expr e, int digits = 15)
+{
+    return takeOwnedString(sp4d_evalf(e.handle, digits));
+}
+
+/// Structural equality helper.
+bool equals(Expr a, Expr b)
+{
+    return sp4d_equals(a.handle, b.handle) != 0;
+}
+
+/// Whether `e` contains the named symbol.
+bool hasSymbol(Expr e, string name)
+{
+    auto c = CString(name);
+    return sp4d_has_symbol(e.handle, c.ptr) != 0;
+}
