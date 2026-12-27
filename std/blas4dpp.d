@@ -1143,3 +1143,87 @@ extern (C) void cblas_csyrk(int order, int uplo, int trans, int n, int k, const(
     else syrkCore!(ComplexF, true)(enumUploToChar(uplo), enumTransToChar(trans), n, k, *cast(const(ComplexF)*)alpha, cast(const(ComplexF)*)a, lda, *cast(const(ComplexF)*)beta, cast(ComplexF*)c, ldc);
 }
 
+extern (C) void cblas_cherk(int order, int uplo, int trans, int n, int k, float alpha, const(void)* a, int lda, float beta, void* c, int ldc)
+{
+    if (order == CblasColMajor) herkCore!(ComplexF, false)(enumUploToChar(uplo), enumTransToChar(trans), n, k, alpha, cast(const(ComplexF)*)a, lda, beta, cast(ComplexF*)c, ldc);
+    else herkCore!(ComplexF, true)(enumUploToChar(uplo), enumTransToChar(trans), n, k, alpha, cast(const(ComplexF)*)a, lda, beta, cast(ComplexF*)c, ldc);
+}
+
+extern (C) void cblas_csyr2k(int order, int uplo, int trans, int n, int k, const(void)* alpha, const(void)* a, int lda, const(void)* b, int ldb, const(void)* beta, void* c, int ldc)
+{
+    if (order == CblasColMajor) syr2kCore!(ComplexF, false)(enumUploToChar(uplo), enumTransToChar(trans), n, k, *cast(const(ComplexF)*)alpha, cast(const(ComplexF)*)a, lda, cast(const(ComplexF)*)b, ldb, *cast(const(ComplexF)*)beta, cast(ComplexF*)c, ldc);
+    else syr2kCore!(ComplexF, true)(enumUploToChar(uplo), enumTransToChar(trans), n, k, *cast(const(ComplexF)*)alpha, cast(const(ComplexF)*)a, lda, cast(const(ComplexF)*)b, ldb, *cast(const(ComplexF)*)beta, cast(ComplexF*)c, ldc);
+}
+
+extern (C) void cblas_cher2k(int order, int uplo, int trans, int n, int k, const(void)* alpha, const(void)* a, int lda, const(void)* b, int ldb, float beta, void* c, int ldc)
+{
+    if (order == CblasColMajor) her2kCore!(ComplexF, false)(enumUploToChar(uplo), enumTransToChar(trans), n, k, *cast(const(ComplexF)*)alpha, cast(const(ComplexF)*)a, lda, cast(const(ComplexF)*)b, ldb, beta, cast(ComplexF*)c, ldc);
+    else her2kCore!(ComplexF, true)(enumUploToChar(uplo), enumTransToChar(trans), n, k, *cast(const(ComplexF)*)alpha, cast(const(ComplexF)*)a, lda, cast(const(ComplexF)*)b, ldb, beta, cast(ComplexF*)c, ldc);
+}
+
+extern (C) void cblas_ctrmm(int order, int side, int uplo, int trans, int diag, int m, int n, const(void)* alpha, const(void)* a, int lda, void* b, int ldb)
+{
+    if (order == CblasColMajor) trmmCore!(ComplexF, false)(enumSideToChar(side), enumUploToChar(uplo), enumTransToChar(trans), enumDiagToChar(diag), m, n, *cast(const(ComplexF)*)alpha, cast(const(ComplexF)*)a, lda, cast(ComplexF*)b, ldb);
+    else trmmCore!(ComplexF, true)(enumSideToChar(side), enumUploToChar(uplo), enumTransToChar(trans), enumDiagToChar(diag), m, n, *cast(const(ComplexF)*)alpha, cast(const(ComplexF)*)a, lda, cast(ComplexF*)b, ldb);
+}
+
+extern (C) void cblas_ctrsm(int order, int side, int uplo, int trans, int diag, int m, int n, const(void)* alpha, const(void)* a, int lda, void* b, int ldb)
+{
+    if (order == CblasColMajor) trsmCore!(ComplexF, false)(enumSideToChar(side), enumUploToChar(uplo), enumTransToChar(trans), enumDiagToChar(diag), m, n, *cast(const(ComplexF)*)alpha, cast(const(ComplexF)*)a, lda, cast(ComplexF*)b, ldb);
+    else trsmCore!(ComplexF, true)(enumSideToChar(side), enumUploToChar(uplo), enumTransToChar(trans), enumDiagToChar(diag), m, n, *cast(const(ComplexF)*)alpha, cast(const(ComplexF)*)a, lda, cast(ComplexF*)b, ldb);
+}
+
+extern (C) void cblas_zgemm(int order, int transa, int transb, int m, int n, int k, const(void)* alpha, const(void)* a, int lda, const(void)* b, int ldb, const(void)* beta, void* c, int ldc)
+{
+    if (order == CblasColMajor) gemmCore!(ComplexD, false)(enumTransToChar(transa), enumTransToChar(transb), m, n, k, *cast(const(ComplexD)*)alpha, cast(const(ComplexD)*)a, lda, cast(const(ComplexD)*)b, ldb, *cast(const(ComplexD)*)beta, cast(ComplexD*)c, ldc);
+    else gemmCore!(ComplexD, true)(enumTransToChar(transa), enumTransToChar(transb), m, n, k, *cast(const(ComplexD)*)alpha, cast(const(ComplexD)*)a, lda, cast(const(ComplexD)*)b, ldb, *cast(const(ComplexD)*)beta, cast(ComplexD*)c, ldc);
+}
+
+extern (C) void cblas_zsymm(int order, int side, int uplo, int m, int n, const(void)* alpha, const(void)* a, int lda, const(void)* b, int ldb, const(void)* beta, void* c, int ldc)
+{
+    if (order == CblasColMajor) symmCore!(ComplexD, false)(enumSideToChar(side), enumUploToChar(uplo), m, n, *cast(const(ComplexD)*)alpha, cast(const(ComplexD)*)a, lda, cast(const(ComplexD)*)b, ldb, *cast(const(ComplexD)*)beta, cast(ComplexD*)c, ldc);
+    else symmCore!(ComplexD, true)(enumSideToChar(side), enumUploToChar(uplo), m, n, *cast(const(ComplexD)*)alpha, cast(const(ComplexD)*)a, lda, cast(const(ComplexD)*)b, ldb, *cast(const(ComplexD)*)beta, cast(ComplexD*)c, ldc);
+}
+
+extern (C) void cblas_zhemm(int order, int side, int uplo, int m, int n, const(void)* alpha, const(void)* a, int lda, const(void)* b, int ldb, const(void)* beta, void* c, int ldc)
+{
+    if (order == CblasColMajor) hemmCore!(ComplexD, false)(enumSideToChar(side), enumUploToChar(uplo), m, n, *cast(const(ComplexD)*)alpha, cast(const(ComplexD)*)a, lda, cast(const(ComplexD)*)b, ldb, *cast(const(ComplexD)*)beta, cast(ComplexD*)c, ldc);
+    else hemmCore!(ComplexD, true)(enumSideToChar(side), enumUploToChar(uplo), m, n, *cast(const(ComplexD)*)alpha, cast(const(ComplexD)*)a, lda, cast(const(ComplexD)*)b, ldb, *cast(const(ComplexD)*)beta, cast(ComplexD*)c, ldc);
+}
+
+extern (C) void cblas_zsyrk(int order, int uplo, int trans, int n, int k, const(void)* alpha, const(void)* a, int lda, const(void)* beta, void* c, int ldc)
+{
+    if (order == CblasColMajor) syrkCore!(ComplexD, false)(enumUploToChar(uplo), enumTransToChar(trans), n, k, *cast(const(ComplexD)*)alpha, cast(const(ComplexD)*)a, lda, *cast(const(ComplexD)*)beta, cast(ComplexD*)c, ldc);
+    else syrkCore!(ComplexD, true)(enumUploToChar(uplo), enumTransToChar(trans), n, k, *cast(const(ComplexD)*)alpha, cast(const(ComplexD)*)a, lda, *cast(const(ComplexD)*)beta, cast(ComplexD*)c, ldc);
+}
+
+extern (C) void cblas_zherk(int order, int uplo, int trans, int n, int k, double alpha, const(void)* a, int lda, double beta, void* c, int ldc)
+{
+    if (order == CblasColMajor) herkCore!(ComplexD, false)(enumUploToChar(uplo), enumTransToChar(trans), n, k, alpha, cast(const(ComplexD)*)a, lda, beta, cast(ComplexD*)c, ldc);
+    else herkCore!(ComplexD, true)(enumUploToChar(uplo), enumTransToChar(trans), n, k, alpha, cast(const(ComplexD)*)a, lda, beta, cast(ComplexD*)c, ldc);
+}
+
+extern (C) void cblas_zsyr2k(int order, int uplo, int trans, int n, int k, const(void)* alpha, const(void)* a, int lda, const(void)* b, int ldb, const(void)* beta, void* c, int ldc)
+{
+    if (order == CblasColMajor) syr2kCore!(ComplexD, false)(enumUploToChar(uplo), enumTransToChar(trans), n, k, *cast(const(ComplexD)*)alpha, cast(const(ComplexD)*)a, lda, cast(const(ComplexD)*)b, ldb, *cast(const(ComplexD)*)beta, cast(ComplexD*)c, ldc);
+    else syr2kCore!(ComplexD, true)(enumUploToChar(uplo), enumTransToChar(trans), n, k, *cast(const(ComplexD)*)alpha, cast(const(ComplexD)*)a, lda, cast(const(ComplexD)*)b, ldb, *cast(const(ComplexD)*)beta, cast(ComplexD*)c, ldc);
+}
+
+extern (C) void cblas_zher2k(int order, int uplo, int trans, int n, int k, const(void)* alpha, const(void)* a, int lda, const(void)* b, int ldb, double beta, void* c, int ldc)
+{
+    if (order == CblasColMajor) her2kCore!(ComplexD, false)(enumUploToChar(uplo), enumTransToChar(trans), n, k, *cast(const(ComplexD)*)alpha, cast(const(ComplexD)*)a, lda, cast(const(ComplexD)*)b, ldb, beta, cast(ComplexD*)c, ldc);
+    else her2kCore!(ComplexD, true)(enumUploToChar(uplo), enumTransToChar(trans), n, k, *cast(const(ComplexD)*)alpha, cast(const(ComplexD)*)a, lda, cast(const(ComplexD)*)b, ldb, beta, cast(ComplexD*)c, ldc);
+}
+
+extern (C) void cblas_ztrmm(int order, int side, int uplo, int trans, int diag, int m, int n, const(void)* alpha, const(void)* a, int lda, void* b, int ldb)
+{
+    if (order == CblasColMajor) trmmCore!(ComplexD, false)(enumSideToChar(side), enumUploToChar(uplo), enumTransToChar(trans), enumDiagToChar(diag), m, n, *cast(const(ComplexD)*)alpha, cast(const(ComplexD)*)a, lda, cast(ComplexD*)b, ldb);
+    else trmmCore!(ComplexD, true)(enumSideToChar(side), enumUploToChar(uplo), enumTransToChar(trans), enumDiagToChar(diag), m, n, *cast(const(ComplexD)*)alpha, cast(const(ComplexD)*)a, lda, cast(ComplexD*)b, ldb);
+}
+
+extern (C) void cblas_ztrsm(int order, int side, int uplo, int trans, int diag, int m, int n, const(void)* alpha, const(void)* a, int lda, void* b, int ldb)
+{
+    if (order == CblasColMajor) trsmCore!(ComplexD, false)(enumSideToChar(side), enumUploToChar(uplo), enumTransToChar(trans), enumDiagToChar(diag), m, n, *cast(const(ComplexD)*)alpha, cast(const(ComplexD)*)a, lda, cast(ComplexD*)b, ldb);
+    else trsmCore!(ComplexD, true)(enumSideToChar(side), enumUploToChar(uplo), enumTransToChar(trans), enumDiagToChar(diag), m, n, *cast(const(ComplexD)*)alpha, cast(const(ComplexD)*)a, lda, cast(ComplexD*)b, ldb);
+}
+
