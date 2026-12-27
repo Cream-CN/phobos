@@ -2006,3 +2006,207 @@ private void collectAtoms(Expr e, ref Expr[] outAtoms)
 }
 
 //===----------------------------------------------------------------------===//
+// Pretty printer (SymPy-compatible flat text)
+//===----------------------------------------------------------------------===//
+
+private int factorDegree(Expr e)
+{
+    if (e is null)
+        return 0;
+    if (e.kind == Kind.pow)
+    {
+        Rat r;
+        if (numericRat(e.args[1], r) && ratIsInteger(r) && ratSign(r) > 0)
+        {
+            if (r.n.bitLength() > 21)
+                return 1000000;
+            long n = r.n.toLong();
+            if (n > 1000000)
+                return 1000000;
+            int inner = factorDegree(e.args[0]);
+            if (inner > 0)
+                return cast(int)(inner * n);
+        }
+    }
+    if (e.kind == Kind.mul)
+    {
+        int total = 0;
+        foreach (a; e.args)
+            total += factorDegree(a);
+        return total;
+    }
+    if (e.kind == Kind.symbol)
+        return 1;
+    if (e.kind == Kind.add)
+    {
+        int best = 0;
+        foreach (a; e.args)
+        {
+            int d = factorDegree(a);
+            if (d > best)
+                best = d;
+        }
+        return best;
+    }
+    return 0;
+}
+
+private string render(Expr e, int parentPrec);
+
+private string renderNumber(Expr e)
+{
+    if (e.kind == Kind.integer)
+        return e.num.toString();
+    string outv;
+    if (e.num.isNegative())
+    {
+        outv ~= "-";
+        outv ~= (-e.num).toString();
+    }
+    else
+    {
+        outv ~= e.num.toString();
+    }
+    outv ~= "/";
+    outv ~= e.den.toString();
+    return outv;
+}
+
+private bool isNegativePowFactor(Expr f, out Expr invBase, out Expr invExp)
+{
+    invBase = null;
+    invExp = null;
+    if (f.kind != Kind.pow)
+        return false;
+    Rat er;
+    if (numericRat(f.args[1], er))
+    {
+        if (ratSign(er) < 0)
+        {
+            invBase = f.args[0];
+            Rat pos = ratNeg(er);
+            if (ratIsOne(pos))
+                invExp = null;
+            else
+                invExp = rationalNode(Bigint4dpp.copyOf(pos.n), Bigint4dpp.copyOf(pos.d));
+            return true;
+        }
+    }
+    else if (f.args[1].kind == Kind.mul)
+    {
+        SplitTerm s = splitCoeff(f.args[1]);
+        if (ratSign(s.coeff) < 0)
+        {
+            invBase = f.args[0];
+            Rat pos = ratNeg(s.coeff);
+            if (s.rest is null)
+            {
+                invExp = ratIsOne(pos) ? null
+                    : rationalNode(Bigint4dpp.copyOf(pos.n), Bigint4dpp.copyOf(pos.d));
+            }
+            else
+            {
+                invExp = buildTerm(pos, s.rest);
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+private struct MonoTerm
+{
+    string name;
+    int exponent;
+}
+
+private MonoTerm[] monomialKey(Expr e)
+{
+    MonoTerm[] acc;
+    Expr[] factors;
+    if (e.kind == Kind.mul)
+        factors = e.args;
+    else
+        factors = [e];
+
+    void addMono(string nm, int exp)
+    {
+        foreach (ref t; acc)
+        {
+            if (t.name == nm)
+            {
+                t.exponent += exp;
+                return;
+            }
+        }
+        MonoTerm t;
+        t.name = nm;
+        t.exponent = exp;
+        acc ~= t;
+    }
+
+    foreach (f; factors)
+    {
+        if (isNumberNode(f))
+            continue;
+        if (f.kind == Kind.symbol || f.kind == Kind.constant)
+        {
+            addMono(f.name, 1);
+            continue;
+        }
+        if (f.kind == Kind.pow)
+        {
+            Bigint4dpp n;
+            if (asIntegerValue(f.args[1], n) && !n.isNegative())
+            {
+                MonoTerm[] inner = monomialKey(f.args[0]);
+                if (inner.length == 1)
+                {
+                    if (n.bitLength() <= 24)
+                    {
+                        addMono(inner[0].name, cast(int)(inner[0].exponent * n.toLong()));
+                        continue;
+                    }
+                }
+            }
+        }
+        if (f.kind == Kind.func)
+        {
+            addMono(f.name, 1);
+            continue;
+        }
+        addMono(render(f, 0), 1);
+    }
+
+    // Sort by variable name (std::map iteration order).
+    for (size_t i = 1; i < acc.length; ++i)
+    {
+        MonoTerm key = acc[i];
+        size_t j = i;
+        while (j > 0 && key.name < acc[j - 1].name)
+        {
+            acc[j] = acc[j - 1];
+            --j;
+        }
+        acc[j] = key;
+    }
+    return acc;
+}
+
+private bool monomialLess(Expr a, Expr b)
+{
+    MonoTerm[] ka = monomialKey(a);
+    MonoTerm[] kb = monomialKey(b);
+    size_t n = ka.length < kb.length ? ka.length : kb.length;
+    foreach (i; 0 .. n)
+    {
+        if (ka[i].name != kb[i].name)
+            return ka[i].name < kb[i].name;
+        if (ka[i].exponent != kb[i].exponent)
+            return ka[i].exponent > kb[i].exponent;
+    }
+    if (ka.length != kb.length)
+        return ka.length < kb.length;
+    return compareExpr(a, b) < 0;
+}
+
