@@ -49,4 +49,10 @@ struct Result(T, E = string)
         r._error = error;
         return r;
     }
+
+    /// Alias for `ok`.
+    static Result success(T value) { return ok(value); }
+
+    /// Alias for `err`.
+    static Result failure(E error) { return err(error); }
 }
