@@ -141,4 +141,22 @@ struct Result(T, E = string)
         alias R = typeof(fallback(_error));
         return _isOk ? R.ok(_value) : fallback(_error);
     }
+
+    /**
+     * Fold both cases into a single value.  `onOk` receives `T` and `onErr`
+     * receives `E`; both must return the same type.
+     */
+    auto match(Fok, Ferr)(Fok onOk, Ferr onErr) const
+    {
+        return _isOk ? onOk(_value) : onErr(_error);
+    }
+
+    /// Fold both cases for side effects.
+    void matchVoid(Fok, Ferr)(Fok onOk, Ferr onErr) const
+    {
+        if (_isOk)
+            onOk(_value);
+        else
+            onErr(_error);
+    }
 }
