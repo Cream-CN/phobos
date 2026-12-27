@@ -464,3 +464,65 @@ private void hemmCore(T, bool RM)(char side, char uplo, int m, int n,
     }
 }
 
+private void syrkCore(T, bool RM)(char uplo, char trans, int n, int k,
+                                  T alpha, const(T)* A, int lda,
+                                  T beta, T* C, int ldc)
+{
+    const ul = blasUpper(uplo);
+    const tr = blasUpper(trans);
+    foreach (j; 0 .. n)
+    {
+        int iStart = (ul == 'U') ? 0 : j;
+        int iEnd = (ul == 'U') ? j + 1 : n;
+        foreach (i; iStart .. iEnd)
+        {
+            T sum = zeroT!T();
+            foreach (p; 0 .. k)
+            {
+                T aip = rkOpGet!(T, RM, false)(A, lda, tr, i, p);
+                T ajp = rkOpGet!(T, RM, false)(A, lda, tr, j, p);
+                sum = addT(sum, mulT(aip, ajp));
+            }
+            const ci = matIndex(RM, ldc, i, j);
+            T scaled = mulT(alpha, sum);
+            if (isZeroT(beta))
+                C[ci] = scaled;
+            else
+                C[ci] = addT(scaled, mulT(beta, C[ci]));
+        }
+    }
+}
+
+private void herkCore(T, bool RM)(char uplo, char trans, int n, int k,
+                                  RealOf!T alpha, const(T)* A, int lda,
+                                  RealOf!T beta, T* C, int ldc)
+{
+    const ul = blasUpper(uplo);
+    const tr = blasUpper(trans);
+    foreach (j; 0 .. n)
+    {
+        int iStart = (ul == 'U') ? 0 : j;
+        int iEnd = (ul == 'U') ? j + 1 : n;
+        foreach (i; iStart .. iEnd)
+        {
+            T sum = zeroT!T();
+            foreach (p; 0 .. k)
+            {
+                T aip = rkOpGet!(T, RM, true)(A, lda, tr, i, p);
+                T ajp = rkOpGet!(T, RM, true)(A, lda, tr, j, p);
+                sum = addT(sum, mulT(aip, conjT(ajp)));
+            }
+            const ci = matIndex(RM, ldc, i, j);
+            T scaled = scaleRealT!T(sum, alpha);
+            T result;
+            if (isZeroT(beta))
+                result = scaled;
+            else
+                result = addT(scaled, scaleRealT!T(C[ci], beta));
+            if (i == j)
+                result = realOnlyT(result);
+            C[ci] = result;
+        }
+    }
+}
+
