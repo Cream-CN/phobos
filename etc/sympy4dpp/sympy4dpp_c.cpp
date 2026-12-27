@@ -258,3 +258,44 @@ void sp4d_expr_list_free(sp4d_expr_list *out) {
     out->count = 0;
 }
 
+char *sp4d_str(const sp4d_expr *expr) {
+    clearError();
+    const auto *p = unwrap(expr);
+    if (!p)
+        return nullptr;
+    try {
+        return copyString(sympy4dpp::str(*p));
+    }
+    SP4D_CATCH_ALL_RETURN(nullptr)
+}
+
+char *sp4d_evalf(const sp4d_expr *expr, int digits) {
+    clearError();
+    const auto *p = unwrap(expr);
+    if (!p)
+        return nullptr;
+    try {
+        return copyString(sympy4dpp::evalf(*p, digits));
+    }
+    SP4D_CATCH_ALL_RETURN(nullptr)
+}
+
+int sp4d_equals(const sp4d_expr *a, const sp4d_expr *b) {
+    if (!a || !b)
+        return 0;
+    return sympy4dpp::equals(a->impl, b->impl) ? 1 : 0;
+}
+
+int sp4d_has_symbol(const sp4d_expr *expr, const char *name) {
+    if (!expr || !name)
+        return 0;
+    return sympy4dpp::hasSymbol(expr->impl, std::string(name)) ? 1 : 0;
+}
+
+void sp4d_free(sp4d_expr *expr) { delete expr; }
+
+void sp4d_free_string(char *text) { std::free(text); }
+
+const char *sp4d_last_error(void) { return g_lastError.c_str(); }
+
+} // extern "C"
