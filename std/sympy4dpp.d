@@ -5125,3 +5125,433 @@ Expr rhs(Expr eq)
     return integerNode(0);
 }
 
+//===----------------------------------------------------------------------===//
+// Arbitrary-precision numeric evaluation (evalf / N)
+//===----------------------------------------------------------------------===//
+
+private enum size_t EVAL_PREC = 640;
+
+private RealInf riFromLong(long v) { return RealInf.fromLong(v, EVAL_PREC); }
+private RealInf riFromBig(Bigint4dpp v) { return RealInf.fromBigint(v, EVAL_PREC); }
+
+private RealInf riFromRat(Rat r)
+{
+    RealInf num = riFromBig(r.n);
+    RealInf den = riFromBig(r.d);
+    return num / den;
+}
+
+private RealInf riEps()
+{
+    return RealInf.fromDecimal("1e-150", EVAL_PREC);
+}
+
+private bool riAbsLess(RealInf a, RealInf b)
+{
+    return a.absOp().cmp(b.absOp()) < 0;
+}
+
+private RealInf atanhSeries(RealInf z)
+{
+    RealInf z2 = z * z;
+    RealInf term = z;
+    RealInf sum = z;
+    RealInf eps = riEps();
+    for (long n = 1; n < 4000; ++n)
+    {
+        term = term * z2;
+        RealInf add = term / riFromLong(2 * n + 1);
+        sum = sum + add;
+        if (riAbsLess(add, eps))
+            break;
+    }
+    return sum;
+}
+
+private RealInf atanSeriesSmall(RealInf z)
+{
+    RealInf z2 = z * z;
+    RealInf term = z;
+    RealInf sum = z;
+    RealInf eps = riEps();
+    for (long n = 1; n < 4000; ++n)
+    {
+        term = term * (riFromLong(0) - z2);
+        RealInf add = term / riFromLong(2 * n + 1);
+        sum = sum + add;
+        if (riAbsLess(add, eps))
+            break;
+    }
+    return sum;
+}
+
+private RealInf evalPiConst()
+{
+    static RealInf cached;
+    static bool have = false;
+    if (have)
+        return cached;
+    RealInf one = riFromLong(1);
+    // Machin's formula: pi = 16*atan(1/5) - 4*atan(1/239).
+    RealInf p1 = atanSeriesSmall(one / riFromLong(5));
+    RealInf p2 = atanSeriesSmall(one / riFromLong(239));
+    cached = riFromLong(16) * p1 - riFromLong(4) * p2;
+    have = true;
+    return cached;
+}
+
+private RealInf realExpPositive(RealInf x)
+{
+    if (x.isZero())
+        return riFromLong(1);
+    int k = 0;
+    RealInf half = RealInf.fromDecimal("0.5", EVAL_PREC);
+    while (x.cmp(half) > 0)
+    {
+        x = x / riFromLong(2);
+        ++k;
+    }
+    RealInf sum = riFromLong(1);
+    RealInf term = riFromLong(1);
+    RealInf eps = riEps();
+    for (long n = 1; n < 4000; ++n)
+    {
+        term = term * x / riFromLong(n);
+        sum = sum + term;
+        if (riAbsLess(term, eps))
+            break;
+    }
+    foreach (_; 0 .. k)
+        sum = sum * sum;
+    return sum;
+}
+
+private RealInf realExp(RealInf x)
+{
+    if (x.isNegative())
+        return riFromLong(1) / realExpPositive(x.negated());
+    return realExpPositive(x);
+}
+
+private RealInf evalEConst()
+{
+    static RealInf cached;
+    static bool have = false;
+    if (have)
+        return cached;
+    cached = realExpPositive(riFromLong(1));
+    have = true;
+    return cached;
+}
+
+private RealInf evalLn2()
+{
+    static RealInf cached;
+    static bool have = false;
+    if (have)
+        return cached;
+    cached = riFromLong(2) * atanhSeries(riFromLong(1) / riFromLong(3));
+    have = true;
+    return cached;
+}
+
+private RealInf realLog(RealInf x)
+{
+    if (x.isZero() || x.isNegative())
+        throw new SympyException("log of non-positive number in evalf");
+    if (x.cmp(riFromLong(1)) == 0)
+        return riFromLong(0);
+    int k = 0;
+    RealInf upper = RealInf.fromDecimal("1.5", EVAL_PREC);
+    RealInf lower = RealInf.fromDecimal("0.75", EVAL_PREC);
+    RealInf y = x;
+    while (y.cmp(upper) > 0)
+    {
+        y = y / riFromLong(2);
+        ++k;
+    }
+    while (y.cmp(lower) < 0)
+    {
+        y = y * riFromLong(2);
+        --k;
+    }
+    RealInf z = (y - riFromLong(1)) / (y + riFromLong(1));
+    RealInf res = riFromLong(2) * atanhSeries(z);
+    if (k != 0)
+        res = res + riFromLong(k) * evalLn2();
+    return res;
+}
+
+private RealInf realSin(RealInf x)
+{
+    RealInf pi = evalPiConst();
+    RealInf twoPi = riFromLong(2) * pi;
+    double xd = x.toDouble();
+    if (xd > 100.0 || xd < -100.0)
+    {
+        double kd = xd / (2.0 * 3.14159265358979323846);
+        long k = cast(long) kd;
+        x = x - riFromLong(k) * twoPi;
+    }
+    while (x.cmp(pi) > 0)
+        x = x - twoPi;
+    while (x.cmp(pi.negated()) < 0)
+        x = x + twoPi;
+    RealInf x2 = x * x;
+    RealInf term = x;
+    RealInf sum = x;
+    RealInf eps = riEps();
+    for (long n = 1; n < 2000; ++n)
+    {
+        term = term * (riFromLong(0) - x2) / riFromLong((2 * n) * (2 * n + 1));
+        sum = sum + term;
+        if (riAbsLess(term, eps))
+            break;
+    }
+    return sum;
+}
+
+private RealInf realCos(RealInf x)
+{
+    RealInf pi = evalPiConst();
+    RealInf twoPi = riFromLong(2) * pi;
+    double xd = x.toDouble();
+    if (xd > 100.0 || xd < -100.0)
+    {
+        double kd = xd / (2.0 * 3.14159265358979323846);
+        long k = cast(long) kd;
+        x = x - riFromLong(k) * twoPi;
+    }
+    while (x.cmp(pi) > 0)
+        x = x - twoPi;
+    while (x.cmp(pi.negated()) < 0)
+        x = x + twoPi;
+    RealInf x2 = x * x;
+    RealInf term = riFromLong(1);
+    RealInf sum = riFromLong(1);
+    RealInf eps = riEps();
+    for (long n = 1; n < 2000; ++n)
+    {
+        term = term * (riFromLong(0) - x2) / riFromLong((2 * n - 1) * (2 * n));
+        sum = sum + term;
+        if (riAbsLess(term, eps))
+            break;
+    }
+    return sum;
+}
+
+private RealInf realTan(RealInf x)
+{
+    RealInf c = realCos(x);
+    if (c.isZero())
+        throw new SympyException("tan pole in evalf");
+    return realSin(x) / c;
+}
+
+private RealInf realAtan(RealInf x)
+{
+    if (x.isZero())
+        return riFromLong(0);
+    if (x.isNegative())
+        return realAtan(x.negated()).negated();
+    RealInf pi = evalPiConst();
+    if (x.cmp(riFromLong(1)) > 0)
+        return pi / riFromLong(2) - realAtan(riFromLong(1) / x);
+    int factor = 1;
+    RealInf threshold = RealInf.fromDecimal("0.25", EVAL_PREC);
+    while (x.cmp(threshold) > 0)
+    {
+        RealInf root = (riFromLong(1) + x * x).sqrt();
+        x = x / (riFromLong(1) + root);
+        factor *= 2;
+    }
+    RealInf x2 = x * x;
+    RealInf term = x;
+    RealInf sum = x;
+    RealInf eps = riEps();
+    for (long n = 1; n < 4000; ++n)
+    {
+        term = term * (riFromLong(0) - x2);
+        RealInf add = term / riFromLong(2 * n + 1);
+        sum = sum + add;
+        if (riAbsLess(add, eps))
+            break;
+    }
+    return sum * riFromLong(factor);
+}
+
+private RealInf realSinh(RealInf x)
+{
+    RealInf ep = realExp(x);
+    RealInf em = riFromLong(1) / ep;
+    return (ep - em) / riFromLong(2);
+}
+
+private RealInf realCosh(RealInf x)
+{
+    RealInf ep = realExp(x);
+    RealInf em = riFromLong(1) / ep;
+    return (ep + em) / riFromLong(2);
+}
+
+private RealInf realTanh(RealInf x)
+{
+    RealInf ep = realExp(x);
+    RealInf em = riFromLong(1) / ep;
+    return (ep - em) / (ep + em);
+}
+
+private RealInf realAtan2(RealInf y, RealInf x)
+{
+    if (x.isZero())
+        return y.isNegative() ? evalPiConst().negated() / riFromLong(2) : evalPiConst() / riFromLong(2);
+    RealInf base = realAtan(y / x);
+    if (x.isNegative())
+        return y.isNegative() ? base - evalPiConst() : base + evalPiConst();
+    return base;
+}
+
+private RealInf realAsin(RealInf x)
+{
+    RealInf one = riFromLong(1);
+    if (x.cmp(one) == 0)
+        return evalPiConst() / riFromLong(2);
+    if (x.cmp(one.negated()) == 0)
+        return evalPiConst().negated() / riFromLong(2);
+    RealInf den = (one - x * x).sqrt();
+    return realAtan(x / den);
+}
+
+private RealInf realAcos(RealInf x)
+{
+    RealInf one = riFromLong(1);
+    if (x.cmp(one) == 0)
+        return riFromLong(0);
+    if (x.cmp(one.negated()) == 0)
+        return evalPiConst();
+    return evalPiConst() / riFromLong(2) - realAsin(x);
+}
+
+private RealInf realAsinh(RealInf x) { return realLog(x + (x * x + riFromLong(1)).sqrt()); }
+private RealInf realAcosh(RealInf x) { return realLog(x + (x * x - riFromLong(1)).sqrt()); }
+private RealInf realAtanh(RealInf x) { return (realLog((riFromLong(1) + x) / (riFromLong(1) - x))) / riFromLong(2); }
+
+private RealInf realPowInt(RealInf base, Bigint4dpp n)
+{
+    bool negative = n.isNegative();
+    Bigint4dpp ae = negative ? -n : Bigint4dpp.copyOf(n);
+    if (ae.bitLength() > 25)
+        throw new SympyException("exponent too large for evalf");
+    ulong k = ae.toUlong();
+    RealInf result = riFromLong(1);
+    RealInf b = base;
+    while (k != 0)
+    {
+        if (k & 1UL)
+            result = result * b;
+        k >>= 1UL;
+        if (k != 0)
+            b = b * b;
+    }
+    return negative ? riFromLong(1) / result : result;
+}
+
+private RealInf evalToReal(Expr e)
+{
+    if (e is null)
+        throw new SympyException("cannot numerically evaluate null expression");
+    switch (e.kind)
+    {
+        case Kind.integer:
+            return riFromBig(e.num);
+        case Kind.rational:
+            return riFromBig(e.num) / riFromBig(e.den);
+        case Kind.constant:
+            if (e.name == "pi")
+                return evalPiConst();
+            if (e.name == "E")
+                return evalEConst();
+            throw new SympyException("cannot numerically evaluate constant `" ~ e.name ~ "`");
+        case Kind.symbol:
+            throw new SympyException("cannot numerically evaluate symbol `" ~ e.name ~ "`");
+        case Kind.add:
+        {
+            RealInf sum = riFromLong(0);
+            foreach (a; e.args)
+                sum = sum + evalToReal(a);
+            return sum;
+        }
+        case Kind.mul:
+        {
+            RealInf prod = riFromLong(1);
+            foreach (a; e.args)
+                prod = prod * evalToReal(a);
+            return prod;
+        }
+        case Kind.pow:
+        {
+            RealInf base = evalToReal(e.args[0]);
+            Bigint4dpp n;
+            if (asIntegerValue(e.args[1], n))
+                return realPowInt(base, n);
+            Rat er;
+            if (numericRat(e.args[1], er))
+            {
+                if (er.d.cmpSi(2) == 0)
+                {
+                    if (base.isNegative())
+                    {
+                        // Complex roots are outside real evalf.
+                        throw new SympyException("cannot evaluate a fractional power of a negative number as a real number");
+                    }
+                    // base^(p/2) = (sqrt(base))^p for positive base.
+                    return realPowInt(base.sqrt(), er.n);
+                }
+                RealInf ex = riFromRat(er);
+                if (base.isZero() || base.isNegative())
+                    throw new SympyException("cannot evaluate a rational power of a non-positive number");
+                return realExp(ex * realLog(base));
+            }
+            RealInf expv = evalToReal(e.args[1]);
+            if (base.isZero() || base.isNegative())
+                throw new SympyException("cannot evaluate a non-integer power of a non-positive number");
+            return realExp(expv * realLog(base));
+        }
+        case Kind.func:
+        {
+            if (e.args.length != 1)
+                throw new SympyException("cannot numerically evaluate multi-argument function `" ~ e.name ~ "`");
+            RealInf x = evalToReal(e.args[0]);
+            if (e.name == "sin") return realSin(x);
+            if (e.name == "cos") return realCos(x);
+            if (e.name == "tan") return realTan(x);
+            if (e.name == "cot") return realCos(x) / realSin(x);
+            if (e.name == "sec") return riFromLong(1) / realCos(x);
+            if (e.name == "csc") return riFromLong(1) / realSin(x);
+            if (e.name == "exp") return realExp(x);
+            if (e.name == "log") return realLog(x);
+            if (e.name == "sqrt")
+            {
+                if (x.isNegative())
+                    throw new SympyException("cannot evaluate sqrt of a negative number as a real number");
+                return x.sqrt();
+            }
+            if (e.name == "abs") return x.absOp();
+            if (e.name == "atan") return realAtan(x);
+            if (e.name == "asin") return realAsin(x);
+            if (e.name == "acos") return realAcos(x);
+            if (e.name == "sinh") return realSinh(x);
+            if (e.name == "cosh") return realCosh(x);
+            if (e.name == "tanh") return realTanh(x);
+            if (e.name == "asinh") return realAsinh(x);
+            if (e.name == "acosh") return realAcosh(x);
+            if (e.name == "atanh") return realAtanh(x);
+            if (e.name == "conjugate") return x;
+            throw new SympyException("cannot numerically evaluate function `" ~ e.name ~ "`");
+        }
+        default:
+            throw new SympyException("unsupported expression in evalf");
+    }
+    throw new SympyException("unsupported expression in evalf");
+}
+
