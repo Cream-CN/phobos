@@ -1595,3 +1595,294 @@ std::string render(const ExprPtr &e, int parentPrec) {
 
 std::string str(const ExprPtr &e) { return render(e, 0); }
 
+//===----------------------------------------------------------------------===//
+// Parser
+//===----------------------------------------------------------------------===//
+
+namespace {
+
+enum class TokType {
+    Number,
+    Ident,
+    Plus,
+    Minus,
+    Star,
+    Slash,
+    Pow,
+    LParen,
+    RParen,
+    Comma,
+    End,
+};
+
+struct Token {
+    TokType type;
+    std::string text;
+    std::size_t pos;
+};
+
+std::vector<Token> tokenize(const std::string &text) {
+    std::vector<Token> toks;
+    std::size_t i = 0;
+    while (i < text.size()) {
+        unsigned char c = static_cast<unsigned char>(text[i]);
+        if (std::isspace(c)) {
+            ++i;
+            continue;
+        }
+        if (std::isdigit(c) || (c == '.' && i + 1 < text.size() &&
+                                std::isdigit(static_cast<unsigned char>(text[i + 1])))) {
+            const std::size_t start = i;
+            while (i < text.size() && std::isdigit(static_cast<unsigned char>(text[i])))
+                ++i;
+            if (i < text.size() && text[i] == '.') {
+                ++i;
+                while (i < text.size() &&
+                       std::isdigit(static_cast<unsigned char>(text[i])))
+                    ++i;
+            }
+            toks.push_back({TokType::Number, text.substr(start, i - start), start});
+            continue;
+        }
+        if (std::isalpha(c) || c == '_') {
+            const std::size_t start = i;
+            ++i;
+            while (i < text.size() &&
+                   (std::isalnum(static_cast<unsigned char>(text[i])) ||
+                    text[i] == '_'))
+                ++i;
+            toks.push_back({TokType::Ident, text.substr(start, i - start), start});
+            continue;
+        }
+        if (c == '*') {
+            if (i + 1 < text.size() && text[i + 1] == '*') {
+                toks.push_back({TokType::Pow, "**", i});
+                i += 2;
+            } else {
+                toks.push_back({TokType::Star, "*", i});
+                ++i;
+            }
+            continue;
+        }
+        if (c == '^') {
+            toks.push_back({TokType::Pow, "^", i});
+            ++i;
+            continue;
+        }
+        if (c == '+') {
+            toks.push_back({TokType::Plus, "+", i});
+            ++i;
+            continue;
+        }
+        if (c == '-') {
+            toks.push_back({TokType::Minus, "-", i});
+            ++i;
+            continue;
+        }
+        if (c == '/') {
+            toks.push_back({TokType::Slash, "/", i});
+            ++i;
+            continue;
+        }
+        if (c == '(') {
+            toks.push_back({TokType::LParen, "(", i});
+            ++i;
+            continue;
+        }
+        if (c == ')') {
+            toks.push_back({TokType::RParen, ")", i});
+            ++i;
+            continue;
+        }
+        if (c == ',') {
+            toks.push_back({TokType::Comma, ",", i});
+            ++i;
+            continue;
+        }
+        throw ParseError(std::string("unexpected character `") + text[i] + "`", i);
+    }
+    toks.push_back({TokType::End, "", text.size()});
+    return toks;
+}
+
+ExprPtr parseDecimalLiteral(const std::string &text, std::size_t pos) {
+    const std::size_t dot = text.find('.');
+    if (dot == std::string::npos)
+        return integer(text);
+    std::string whole = text.substr(0, dot);
+    std::string frac = text.substr(dot + 1);
+    if (whole.empty())
+        whole = "0";
+    if (frac.empty())
+        return integer(whole);
+    BigInt n = 0;
+    for (char c : whole) {
+        if (!std::isdigit(static_cast<unsigned char>(c)))
+            throw ParseError("invalid number", pos);
+        n *= 10;
+        n += c - '0';
+    }
+    BigInt scale = 1;
+    for (char c : frac) {
+        if (!std::isdigit(static_cast<unsigned char>(c)))
+            throw ParseError("invalid number", pos);
+        n *= 10;
+        n += c - '0';
+        scale *= 10;
+    }
+    return rationalNode(n, scale);
+}
+
+class Parser {
+public:
+    explicit Parser(std::vector<Token> tokens) : toks_(std::move(tokens)) {}
+
+    ExprPtr parse() {
+        ExprPtr e = parseExpr();
+        if (peek().type != TokType::End)
+            throw ParseError("unexpected token `" + peek().text + "`", peek().pos);
+        return e;
+    }
+
+private:
+    const Token &peek(std::size_t offset = 0) const {
+        std::size_t i = pos_ + offset;
+        if (i >= toks_.size())
+            return toks_.back();
+        return toks_[i];
+    }
+    Token take() {
+        Token t = peek();
+        if (pos_ < toks_.size())
+            ++pos_;
+        return t;
+    }
+    bool match(TokType t) {
+        if (peek().type == t) {
+            ++pos_;
+            return true;
+        }
+        return false;
+    }
+
+    ExprPtr parseExpr() {
+        ExprPtr left = parseTerm();
+        while (peek().type == TokType::Plus || peek().type == TokType::Minus) {
+            TokType t = take().type;
+            ExprPtr right = parseTerm();
+            left = t == TokType::Plus ? addImpl({left, right})
+                                      : addImpl({left, neg(right)});
+        }
+        return left;
+    }
+
+    bool startsImplicitFactor() const {
+        const TokType t = peek().type;
+        return t == TokType::Number || t == TokType::Ident ||
+               t == TokType::LParen;
+    }
+
+    ExprPtr parseTerm() {
+        ExprPtr left = parseUnary();
+        while (true) {
+            if (match(TokType::Star)) {
+                left = mulImpl({left, parseUnary()});
+            } else if (match(TokType::Slash)) {
+                left = mulImpl({left, powerImpl(parseUnary(), integerNode(-1))});
+            } else if (startsImplicitFactor()) {
+                left = mulImpl({left, parseUnary()});
+            } else {
+                break;
+            }
+        }
+        return left;
+    }
+
+    ExprPtr parseUnary() {
+        if (match(TokType::Plus))
+            return parseUnary();
+        if (match(TokType::Minus))
+            return neg(parseUnary());
+        return parsePower();
+    }
+
+    ExprPtr parsePower() {
+        ExprPtr base = parsePrimary();
+        if (match(TokType::Pow)) {
+            ExprPtr exponent = parseUnary();
+            return powerImpl(base, exponent);
+        }
+        return base;
+    }
+
+    ExprPtr parsePrimary() {
+        Token t = peek();
+        if (t.type == TokType::Number) {
+            take();
+            return parseDecimalLiteral(t.text, t.pos);
+        }
+        if (t.type == TokType::Ident) {
+            take();
+            if (match(TokType::LParen)) {
+                std::vector<ExprPtr> args;
+                if (peek().type != TokType::RParen) {
+                    while (true) {
+                        args.push_back(parseExpr());
+                        if (!match(TokType::Comma))
+                            break;
+                    }
+                }
+                if (!match(TokType::RParen))
+                    throw ParseError("expected `)` after function arguments", peek().pos);
+
+                if (t.text == "Rational") {
+                    if (args.size() != 2)
+                        throw ParseError("Rational expects two arguments", t.pos);
+                    BigInt n, d;
+                    if (!asIntegerValue(args[0], n) || !asIntegerValue(args[1], d))
+                        throw ParseError("Rational arguments must be integers", t.pos);
+                    return rationalNode(n, d);
+                }
+                if ((t.text == "sqrt" || t.text == "sin" || t.text == "cos" ||
+                     t.text == "tan" || t.text == "exp" || t.text == "log" ||
+                     t.text == "ln" || t.text == "abs") &&
+                    args.size() != 1)
+                    throw ParseError(t.text + " expects one argument", t.pos);
+                if (args.size() == 1)
+                    return functionImpl(t.text, args[0]);
+                if (args.empty())
+                    throw ParseError("function call requires an argument", t.pos);
+                // General n-ary function node.
+                auto e = makeNode(Kind::Function);
+                e->name = t.text;
+                e->args = args;
+                return e;
+            }
+            if (t.text == "pi")
+                return constantNode("pi");
+            if (t.text == "E")
+                return constantNode("E");
+            if (t.text == "I")
+                return constantNode("I");
+            return symbolNode(t.text);
+        }
+        if (match(TokType::LParen)) {
+            ExprPtr inner = parseExpr();
+            if (!match(TokType::RParen))
+                throw ParseError("expected `)`", peek().pos);
+            return inner;
+        }
+        throw ParseError("unexpected token `" + t.text + "`", t.pos);
+    }
+
+    std::vector<Token> toks_;
+    std::size_t pos_ = 0;
+};
+
+} // namespace
+
+ExprPtr parse(const std::string &text) {
+    Parser parser(tokenize(text));
+    return parser.parse();
+}
+
