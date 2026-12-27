@@ -4817,3 +4817,173 @@ private bool linearDecompose(Expr e, Expr x, out Expr a, out Expr b)
     return !isZeroExpr(a);
 }
 
+private Expr integrateImpl(Expr input, Expr x)
+{
+    if (!containsExpr(input, x))
+        return mulImpl([input, x]);
+
+    if (input.kind == Kind.add)
+    {
+        Expr[] outv;
+        foreach (t; input.args)
+            outv ~= integrateImpl(t, x);
+        return addImpl(outv);
+    }
+
+    if (input.kind == Kind.mul)
+    {
+        Expr[] constFactors;
+        Expr[] depFactors;
+        foreach (f; input.args)
+        {
+            if (containsExpr(f, x))
+                depFactors ~= f;
+            else
+                constFactors ~= f;
+        }
+        if (depFactors.length > 0 && constFactors.length > 0)
+        {
+            Expr dep = mulImpl(depFactors);
+            Expr anti = integrateImpl(dep, x);
+            return mulImpl([mulImpl(constFactors), anti]);
+        }
+    }
+
+    if (compareExpr(input, x) == 0)
+        return mulImpl([rationalNode(Bigint4dpp(1), Bigint4dpp(2)), powerImpl(x, integerNode(2))]);
+
+    if (input.kind == Kind.pow)
+    {
+        Expr base = input.args[0];
+        Expr exp = input.args[1];
+        Rat er;
+        if (numericRat(exp, er) && ratIsInteger(er))
+        {
+            Bigint4dpp n = er.n;
+            if (!n.isNegative() && n.cmpSi(0) > 0 && base.kind == Kind.add)
+            {
+                Expr expanded = expandImpl(input);
+                if (compareExpr(expanded, input) != 0)
+                    return integrateImpl(expanded, x);
+            }
+            if (compareExpr(base, x) == 0)
+            {
+                if (n.cmpSi(-1) == 0)
+                    return functionImpl("log", x);
+                Bigint4dpp np1 = n;
+                np1.addUi(1);
+                return mulImpl([rationalNode(Bigint4dpp(1), Bigint4dpp.copyOf(np1)),
+                                powerImpl(x, integerNode(np1))]);
+            }
+            Expr a, b;
+            if (linearDecompose(base, x, a, b))
+            {
+                if (n.cmpSi(-1) == 0)
+                    return mulImpl([powerImpl(a, integerNode(-1)), functionImpl("log", base)]);
+                Bigint4dpp np1 = n;
+                np1.addUi(1);
+                Expr coeff = mulImpl([powerImpl(a, integerNode(-1)),
+                                      rationalNode(Bigint4dpp.copyOf(np1), Bigint4dpp.copyOf(np1))]);
+                // The coefficient is 1/(n+1), not (n+1)/(n+1).
+                coeff = mulImpl([powerImpl(a, integerNode(-1)),
+                                 rationalNode(Bigint4dpp(1), Bigint4dpp.copyOf(np1))]);
+                return mulImpl([coeff, powerImpl(base, integerNode(np1))]);
+            }
+        }
+        // 1/(c0 + c1*x^2) -> atan(...)
+        if (ratIsInteger(er) && er.n.cmpSi(-1) == 0)
+        {
+            if (base.kind == Kind.add && base.args.length == 2)
+            {
+                SplitTerm s0 = splitCoeff(base.args[0]);
+                SplitTerm s1 = splitCoeff(base.args[1]);
+                Rat c0, c1;
+                bool ok0 = s0.rest is null && numericRat(base.args[0], c0);
+                bool ok1 = s1.rest !is null && s1.rest.kind == Kind.pow &&
+                           compareExpr(s1.rest.args[0], x) == 0;
+                if (ok0 && ok1)
+                {
+                    Bigint4dpp p;
+                    if (asIntegerValue(s1.rest.args[1], p) && p.cmpSi(2) == 0 &&
+                        ratSign(c0) > 0 && ratSign(s1.coeff) > 0)
+                    {
+                        Expr sqrtC0 = powerImpl(rationalNode(Bigint4dpp.copyOf(c0.n), Bigint4dpp.copyOf(c0.d)),
+                                                rationalNode(Bigint4dpp(1), Bigint4dpp(2)));
+                        Expr sqrtC1 = powerImpl(rationalNode(Bigint4dpp.copyOf(s1.coeff.n), Bigint4dpp.copyOf(s1.coeff.d)),
+                                                rationalNode(Bigint4dpp(1), Bigint4dpp(2)));
+                        Expr arg = mulImpl([sqrtC1, x, powerImpl(sqrtC0, integerNode(-1))]);
+                        return mulImpl([functionImpl("atan", arg),
+                                        powerImpl(mulImpl([sqrtC0, sqrtC1]), integerNode(-1))]);
+                    }
+                }
+            }
+        }
+    }
+
+    if (input.kind == Kind.func && input.args.length == 1)
+    {
+        Expr u = input.args[0];
+        Expr a, b;
+        if (linearDecompose(u, x, a, b))
+        {
+            Expr invA = powerImpl(a, integerNode(-1));
+            if (input.name == "sin")
+                return negExpr(mulImpl([functionImpl("cos", u), invA]));
+            if (input.name == "cos")
+                return mulImpl([functionImpl("sin", u), invA]);
+            if (input.name == "exp")
+                return mulImpl([input, invA]);
+            if (input.name == "log")
+            {
+                Expr logU = functionImpl("log", u);
+                return addImpl([
+                    mulImpl([x, logU]),
+                    negExpr(x),
+                    mulImpl([b, powerImpl(a, integerNode(-1)), logU]),
+                ]);
+            }
+        }
+    }
+
+    if (input.kind == Kind.pow)
+    {
+        Bigint4dpp n;
+        if (asIntegerValue(input.args[1], n) && n.cmpSi(2) == 0)
+        {
+            Expr base = input.args[0];
+            if (base.kind == Kind.func && (base.name == "sin" || base.name == "cos"))
+            {
+                Expr u = base.args[0];
+                Expr a, b;
+                if (linearDecompose(u, x, a, b))
+                {
+                    Expr invA = powerImpl(a, integerNode(-1));
+                    Expr half = mulImpl([rationalNode(Bigint4dpp(1), Bigint4dpp(2)), invA, u]);
+                    Expr sinCos = mulImpl([rationalNode(Bigint4dpp(1), Bigint4dpp(2)), invA,
+                                           functionImpl("sin", u), functionImpl("cos", u)]);
+                    if (base.name == "sin")
+                        return subExpr(half, sinCos);
+                    return addImpl([half, sinCos]);
+                }
+            }
+        }
+    }
+
+    Expr expanded = expandImpl(input);
+    if (compareExpr(expanded, input) != 0)
+        return integrateImpl(expanded, x);
+
+    return func("Integral", [input, x]);
+}
+
+/// Indefinite integral with respect to `x` (elementary subset; unsupported
+/// forms return an unevaluated `Integral(...)`).
+Expr integrateExpr(Expr e, Expr x)
+{
+    return integrateImpl(e, x);
+}
+
+Expr integrate(Expr e, Expr x) { return integrateExpr(e, x); }
+Expr integrate(Expr e, string symbolName) { return integrateExpr(e, symbol(symbolName)); }
+
+//--- solve ---
