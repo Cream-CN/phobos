@@ -3016,3 +3016,244 @@ ExprPtr diff(const ExprPtr &e, const std::string &symbolName) {
     return diffImpl(e, symbol(symbolName));
 }
 
+//===----------------------------------------------------------------------===//
+// Symbolic polynomial collection and integration
+//===----------------------------------------------------------------------===//
+
+namespace {
+
+bool collectPolySymbolic(const ExprPtr &input, const ExprPtr &x,
+                         std::map<int, ExprPtr> &coeffs) {
+    ExprPtr e = expandImpl(input);
+    std::vector<ExprPtr> terms;
+    if (e->kind == Kind::Add)
+        terms = e->args;
+    else
+        terms.push_back(e);
+
+    for (const auto &t : terms) {
+        SplitTerm s = splitCoeff(t);
+        ExprPtr body = s.body;
+        int deg = 0;
+        std::vector<ExprPtr> nonX;
+        if (!body) {
+            // pure numeric term
+        } else {
+            std::vector<ExprPtr> factors = body->kind == Kind::Mul
+                                               ? body->args
+                                               : std::vector<ExprPtr>{body};
+            for (const auto &f : factors) {
+                if (equals(f, x)) {
+                    ++deg;
+                    continue;
+                }
+                if (f->kind == Kind::Pow && equals(f->args[0], x)) {
+                    BigInt n;
+                    if (!asIntegerValue(f->args[1], n) || n < 0)
+                        return false;
+                    if (boost::multiprecision::msb(n) > 20)
+                        return false;
+                    deg += n.convert_to<int>();
+                    continue;
+                }
+                if (containsExpr(f, x))
+                    return false;
+                nonX.push_back(f);
+            }
+        }
+        ExprPtr coeff = buildTerm(s.coeff, mulImpl(nonX));
+        auto it = coeffs.find(deg);
+        if (it == coeffs.end())
+            coeffs[deg] = coeff;
+        else
+            coeffs[deg] = addImpl({it->second, coeff});
+    }
+    for (auto it = coeffs.begin(); it != coeffs.end();) {
+        if (isInteger(it->second) && it->second->num == 0)
+            it = coeffs.erase(it);
+        else
+            ++it;
+    }
+    return true;
+}
+
+bool linearDecompose(const ExprPtr &e, const ExprPtr &x, ExprPtr &a, ExprPtr &b) {
+    std::map<int, ExprPtr> coeffs;
+    if (!collectPolySymbolic(e, x, coeffs))
+        return false;
+    for (const auto &kv : coeffs) {
+        if (kv.first < 0 || kv.first > 1)
+            return false;
+        if (containsExpr(kv.second, x))
+            return false;
+    }
+    auto it1 = coeffs.find(1);
+    auto it0 = coeffs.find(0);
+    a = it1 == coeffs.end() ? integerNode(0) : it1->second;
+    b = it0 == coeffs.end() ? integerNode(0) : it0->second;
+    return !(isInteger(a) && a->num == 0);
+}
+
+ExprPtr integrateImpl(const ExprPtr &input, const ExprPtr &x) {
+    if (!containsExpr(input, x))
+        return mulImpl({input, x});
+
+    if (input->kind == Kind::Add) {
+        std::vector<ExprPtr> out;
+        for (const auto &t : input->args)
+            out.push_back(integrateImpl(t, x));
+        return addImpl(out);
+    }
+
+    // Pull out constant factors from products.
+    if (input->kind == Kind::Mul) {
+        std::vector<ExprPtr> constFactors;
+        std::vector<ExprPtr> depFactors;
+        for (const auto &f : input->args) {
+            if (containsExpr(f, x))
+                depFactors.push_back(f);
+            else
+                constFactors.push_back(f);
+        }
+        if (!depFactors.empty() && !constFactors.empty()) {
+            ExprPtr dep = mulImpl(depFactors);
+            ExprPtr anti = integrateImpl(dep, x);
+            if (anti->kind == Kind::Function && anti->name == "Integral")
+                return mulImpl({mulImpl(constFactors), anti});
+            return mulImpl({mulImpl(constFactors), anti});
+        }
+    }
+
+    // x^n
+    if (equals(input, x)) {
+        return mulImpl({rationalNode(1, 2), powerImpl(x, integerNode(2))});
+    }
+
+    if (input->kind == Kind::Pow) {
+        const ExprPtr &base = input->args[0];
+        const ExprPtr &exp = input->args[1];
+        Rat er;
+        if (numericRat(exp, er) && er.isInteger()) {
+            BigInt n = er.n;
+            // SymPy expands positive integer powers of sums before integrating.
+            if (n > 0 && base->kind == Kind::Add) {
+                ExprPtr expanded = expandImpl(input);
+                if (!equals(expanded, input))
+                    return integrateImpl(expanded, x);
+            }
+            if (equals(base, x)) {
+                if (n == -1)
+                    return functionImpl("log", x);
+                Rat np1(n + 1);
+                return mulImpl({rationalNode(1, np1.n), powerImpl(x, integerNode(n + 1))});
+            }
+            ExprPtr a, b;
+            if (linearDecompose(base, x, a, b)) {
+                if (n == -1)
+                    return mulImpl({powerImpl(a, integerNode(-1)),
+                                    functionImpl("log", base)});
+                Rat np1(n + 1);
+                ExprPtr coeff = mulImpl({powerImpl(a, integerNode(-1)),
+                                         rationalNode(np1.d, np1.n)});
+                return mulImpl({coeff, powerImpl(base, integerNode(n + 1))});
+            }
+        }
+        // 1/(1+x^2) -> atan(x) when base = 1 + x^2 and exp = -1.
+        if (er.isInteger() && er.n == -1) {
+            ExprPtr a, b;
+            // Recognize 1 + x^2 or a^2 + b^2*x^2 forms with numeric coefficients.
+            if (base->kind == Kind::Add && base->args.size() == 2) {
+                SplitTerm s0 = splitCoeff(base->args[0]);
+                SplitTerm s1 = splitCoeff(base->args[1]);
+                Rat c0, c1;
+                bool ok0 = !s0.body && numericRat(base->args[0], c0);
+                bool ok1 = s1.body && s1.body->kind == Kind::Pow &&
+                           equals(s1.body->args[0], x);
+                if (ok0 && ok1) {
+                    BigInt p;
+                    if (asIntegerValue(s1.body->args[1], p) && p == 2 &&
+                        c0.sign() > 0 && s1.coeff.sign() > 0) {
+                        // sqrt(c0) = a; sqrt(s1.coeff) = b; integral = atan(b*x/a)/(a*b)
+                        ExprPtr sqrtC0 = powerImpl(rationalNode(c0.n, c0.d),
+                                                   rationalNode(1, 2));
+                        ExprPtr sqrtC1 = powerImpl(rationalNode(s1.coeff.n, s1.coeff.d),
+                                                   rationalNode(1, 2));
+                        ExprPtr arg = mulImpl({sqrtC1, x, powerImpl(sqrtC0, integerNode(-1))});
+                        return mulImpl({functionImpl("atan", arg),
+                                        powerImpl(mulImpl({sqrtC0, sqrtC1}), integerNode(-1))});
+                    }
+                }
+            }
+        }
+    }
+
+    if (input->kind == Kind::Function && input->args.size() == 1) {
+        const ExprPtr &u = input->args[0];
+        ExprPtr a, b;
+        if (linearDecompose(u, x, a, b)) {
+            ExprPtr invA = powerImpl(a, integerNode(-1));
+            if (input->name == "sin")
+                return mulImpl({neg(mulImpl({functionImpl("cos", u), invA}))});
+            if (input->name == "cos")
+                return mulImpl({functionImpl("sin", u), invA});
+            if (input->name == "exp")
+                return mulImpl({input, invA});
+            if (input->name == "log") {
+                // Integral of log(a*x + b) = x*log(a*x+b) - x + (b/a)*log(a*x+b).
+                ExprPtr logU = functionImpl("log", u);
+                return addImpl({
+                    mulImpl({x, logU}),
+                    neg(x),
+                    mulImpl({b, powerImpl(a, integerNode(-1)), logU}),
+                });
+            }
+        }
+    }
+
+    // sin(x)^2 / cos(x)^2 using half-angle identities.
+    if (input->kind == Kind::Pow) {
+        BigInt n;
+        if (asIntegerValue(input->args[1], n) && n == 2) {
+            ExprPtr base = input->args[0];
+            if (base->kind == Kind::Function &&
+                (base->name == "sin" || base->name == "cos")) {
+                ExprPtr u = base->args[0];
+                ExprPtr a, b;
+                if (linearDecompose(u, x, a, b)) {
+                    ExprPtr invA = powerImpl(a, integerNode(-1));
+                    ExprPtr half = mulImpl({rationalNode(1, 2), invA, u});
+                    ExprPtr sinCos = mulImpl({rationalNode(1, 2), invA,
+                                              functionImpl("sin", u),
+                                              functionImpl("cos", u)});
+                    if (base->name == "sin")
+                        return sub(half, sinCos);
+                    return addImpl({half, sinCos});
+                }
+            }
+        }
+    }
+
+    // Try expanding polynomials/products before giving up.
+    ExprPtr expanded = expandImpl(input);
+    if (!equals(expanded, input)) {
+        if (expanded->kind == Kind::Add || expanded->kind == Kind::Mul ||
+            expanded != input) {
+            // Guard against repeated expansion loops: expanded expression has
+            // no unexpanded products, so recursion is bounded.
+            if (!equals(expanded, input))
+                return integrateImpl(expanded, x);
+        }
+    }
+
+    auto out = makeNode(Kind::Function);
+    out->name = "Integral";
+    out->args = {input, x};
+    return out;
+}
+
+} // namespace
+
+ExprPtr integrate(const ExprPtr &e, const ExprPtr &sym) {
+    return integrateImpl(e, sym);
+}
+
