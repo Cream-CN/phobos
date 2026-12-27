@@ -1939,6 +1939,7 @@ void mpz_sqrtrem(ref Bigint4dpp rop, ref Bigint4dpp r, const ref Bigint4dpp op) 
 /***************************************************************
  * BigintX: 1..65536 bit fixed-width integer (Zig-like uN/iN)
  ***************************************************************/
+
 /**
  * Fixed-width integer with 1..65536 bits.
  */
@@ -2243,4 +2244,42 @@ public:
         return this;
     }
 
+    BigintX opBinary(string op)(size_t shiftAmount) const pure nothrow @safe
+        if (op == "<<" || op == ">>")
+    {
+        Bigint4dpp b = Bigint4dpp.fromUlong(shiftAmount);
+        return opBinary!op(b);
+    }
+
+    int opCmp(const ref BigintX other) const pure nothrow @safe
+    {
+        Bigint4dpp a = interpretation();
+        Bigint4dpp b = other.interpretation();
+        return a.cmp(b);
+    }
+
+    int opCmp(T)(T rhs) const pure nothrow @safe
+    {
+        Bigint4dpp b = rhsAsBigint(rhs);
+        return interpretation().cmp(b);
+    }
+
+    bool opEquals(const ref BigintX other) const pure nothrow @safe
+    {
+        return value.cmp(other.value) == 0;
+    }
+
+    bool opEquals(T)(T rhs) const pure nothrow @safe
+    {
+        Bigint4dpp b = rhsAsBigint(rhs);
+        return interpretation().cmp(b) == 0;
+    }
+
+    size_t toHash() const pure nothrow @safe
+    {
+        return value.toHash();
+    }
 }
+
+alias UintX(uint Bits) = BigintX!(Bits, false);
+alias IntX(uint Bits) = BigintX!(Bits, true);
