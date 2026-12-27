@@ -64,4 +64,22 @@ struct Result(T, E = string)
 
     /// True when the result holds a value.
     @property bool hasValue() const { return _isOk; }
+
+    /**
+     * Return the successful value, or abort via `assert` if this is an error.
+     * This never throws, so it is usable with `-exceptions=off`.
+     */
+    T unwrap() const
+    {
+        assert(_isOk, "Result.unwrap() called on an error value");
+        return _value;
+    }
+
+    /// Like `unwrap`, with a custom assertion message (a string literal or
+    /// any other error-message value).
+    T expect(M)(M message) const
+    {
+        assert(_isOk, message);
+        return _value;
+    }
 }
