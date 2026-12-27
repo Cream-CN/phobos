@@ -418,4 +418,141 @@ private:
         result.take(w, true);
     }
 
+public:
+    /// Constructs zero.
+    this(long v) pure nothrow @safe
+    {
+        if (v == 0)
+            return;
+        bool negative = v < 0;
+        ulong mag = negative ? (cast(ulong)(-(v + 1)) + 1) : cast(ulong) v;
+        setUlongMagnitude(mag);
+        neg = negative;
+    }
+
+    /// Constructs from a decimal (or explicit radix) string.
+    this(const(char)[] s, int radix = 10) pure @safe
+    {
+        setStr(s, radix);
+    }
+
+    /// Deep value copy (the type has value semantics).
+    this(ref return scope const Bigint4dpp other) pure nothrow @safe
+    {
+        if (other.d.length)
+            d = other.d.dup;
+        neg = other.neg;
+    }
+
+    ref Bigint4dpp opAssign(const ref Bigint4dpp rhs) return pure nothrow @safe
+    {
+        d = rhs.d.length ? rhs.d.dup : null;
+        neg = rhs.neg;
+        return this;
+    }
+
+    ref Bigint4dpp opAssign(Bigint4dpp rhs) return pure nothrow @safe
+    {
+        swap(rhs);
+        return this;
+    }
+
+    ref Bigint4dpp opAssign(long v) return pure nothrow @safe
+    {
+        Bigint4dpp t = Bigint4dpp(v);
+        return this.opAssign(t);
+    }
+
+    static Bigint4dpp zero() pure nothrow @safe
+    {
+        Bigint4dpp r;
+        return r;
+    }
+
+    /// Makes a mutable deep copy of a const Bigint4dpp.
+    static Bigint4dpp copyOf(const ref Bigint4dpp x) pure nothrow @safe
+    {
+        Bigint4dpp r;
+        if (x.d.length)
+            r.d = x.d.dup;
+        r.neg = x.neg;
+        return r;
+    }
+
+    static Bigint4dpp fromLong(long v) pure nothrow @safe
+    {
+        return Bigint4dpp(v);
+    }
+
+    static Bigint4dpp fromUlong(ulong v) pure nothrow @safe
+    {
+        Bigint4dpp r;
+        r.setUlongMagnitude(v);
+        return r;
+    }
+
+    static Bigint4dpp fromString(const(char)[] s, int radix = 10) pure @safe
+    {
+        Bigint4dpp r;
+        r.setStr(s, radix);
+        return r;
+    }
+
+    int sign() const pure nothrow @safe
+    {
+        if (d.length == 0) return 0;
+        return neg ? -1 : 1;
+    }
+
+    alias sgn = sign;
+
+    bool isZero() const pure nothrow @safe
+    {
+        return d.length == 0;
+    }
+
+    bool isNegative() const pure nothrow @safe
+    {
+        return neg;
+    }
+
+    /// Clears the value to zero (GMP `mpz_clear` equivalent for a value type).
+    void clear() pure nothrow @safe
+    {
+        d = null;
+        neg = false;
+    }
+
+    void setZero() pure nothrow @safe
+    {
+        clear();
+    }
+
+    void swap(ref Bigint4dpp other) pure nothrow @safe
+    {
+        auto td = d;
+        d = other.d;
+        other.d = td;
+        bool tn = neg;
+        neg = other.neg;
+        other.neg = tn;
+    }
+
+    void set(const ref Bigint4dpp op) pure nothrow @safe
+    {
+        this = copyOf(op);
+    }
+
+    void setUi(ulong v) pure nothrow @safe
+    {
+        d = null;
+        neg = false;
+        setUlongMagnitude(v);
+    }
+
+    void setSi(long v) pure nothrow @safe
+    {
+        this = Bigint4dpp(v);
+    }
+
 }
