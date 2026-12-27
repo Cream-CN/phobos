@@ -1349,4 +1349,223 @@ public:
         return true;
     }
 
+    private Bigint4dpp mulTo(const ref Bigint4dpp other) const pure nothrow @safe
+    {
+        Bigint4dpp r = copyOf(this);
+        r.mul(other);
+        return r;
+    }
+
+    // ---- integer conversion -----------------------------------------
+
+    bool fitsUlong() const pure nothrow @safe
+    {
+        return !neg && (d.length == 0 || (d.length <= 2 && bitLength() <= 64));
+    }
+
+    bool fitsLong() const pure nothrow @safe
+    {
+        if (d.length == 0)
+            return true;
+        size_t bl = bitLength();
+        if (!neg)
+            return bl <= 63;
+        if (bl < 64)
+            return true;
+        if (bl > 64)
+            return false;
+        return d.length == 2 && d[1] == 0x8000_0000u && d[0] == 0;
+    }
+
+    bool fitsUint() const pure nothrow @safe
+    {
+        return !neg && (d.length == 0 || (d.length == 1));
+    }
+
+    bool fitsInt() const pure nothrow @safe
+    {
+        if (d.length == 0)
+            return true;
+        if (neg)
+            return bitLength() <= 32;
+        return bitLength() <= 31;
+    }
+
+    ulong toUlong() const pure nothrow @safe
+    {
+        if (d.length == 0)
+            return 0;
+        ulong v = d[0];
+        if (d.length > 1)
+            v |= cast(ulong) d[1] << 32;
+        return v;
+    }
+
+    long toLong() const pure nothrow @safe
+    {
+        ulong mag = toUlong();
+        if (!neg)
+            return cast(long) mag;
+        if (mag == 0x8000_0000_0000_0000UL)
+            return long.min;
+        return -cast(long) mag;
+    }
+
+    uint toUint() const pure nothrow @safe
+    {
+        return d.length ? d[0] : 0;
+    }
+
+    int toInt() const pure nothrow @safe
+    {
+        ulong mag = toUlong();
+        long v = neg ? -cast(long) mag : cast(long) mag;
+        return cast(int) v;
+    }
+
+    // ---- operator overloads -----------------------------------------
+
+    Bigint4dpp opUnary(string op)() const pure nothrow @safe
+    {
+        static if (op == "-")
+        {
+            Bigint4dpp r = copyOf(this);
+            r.negate();
+            return r;
+        }
+        else static if (op == "+")
+        {
+            return copyOf(this);
+        }
+        else static if (op == "~")
+        {
+            Bigint4dpp r = copyOf(this);
+            r.bitCom();
+            return r;
+        }
+        else
+            static assert(false, "unsupported unary operator " ~ op);
+    }
+
+    Bigint4dpp opBinary(string op, T)(T rhs) const pure nothrow @safe
+        if (isBuiltinInt!T())
+    {
+        Bigint4dpp r = copyOf(this);
+        Bigint4dpp b = Bigint4dpp(rhs);
+        return r.opBinary!op(b);
+    }
+
+    Bigint4dpp opBinary(string op, T)(T rhs) const pure nothrow @safe
+        if (is(T == Bigint4dpp))
+    {
+        Bigint4dpp r = copyOf(this);
+        static if (op == "+")
+            r.add(rhs);
+        else static if (op == "-")
+            r.sub(rhs);
+        else static if (op == "*")
+            r.mul(rhs);
+        else static if (op == "/")
+            r = r.tdivQ(rhs);
+        else static if (op == "%")
+            r = r.tdivR(rhs);
+        else static if (op == "^^")
+        {
+            assert(!rhs.neg, "Bigint4dpp: negative exponent");
+            assert(rhs.fitsUlong(), "Bigint4dpp: exponent too large");
+            r.powUi(rhs.toUlong());
+        }
+        else static if (op == "<<")
+        {
+            assert(!rhs.neg, "Bigint4dpp: negative shift count");
+            assert(rhs.fitsUlong(), "Bigint4dpp: shift count too large");
+            r.mul2Exp(cast(size_t) rhs.toUlong());
+        }
+        else static if (op == ">>")
+        {
+            assert(!rhs.neg, "Bigint4dpp: negative shift count");
+            size_t n = rhs.fitsUlong() ? cast(size_t) rhs.toUlong() : size_t.max;
+            if (r.neg && r.hasLowBits(n))
+                r.fdivQ2Exp(n);
+            else
+                r.tdivQ2Exp(n);
+        }
+        else static if (op == "&")
+            r.bitAnd(rhs);
+        else static if (op == "|")
+            r.bitIor(rhs);
+        else static if (op == "^")
+            r.bitXor(rhs);
+        else static assert(false, "unsupported binary operator " ~ op);
+        return r;
+    }
+
+    Bigint4dpp opBinaryRight(string op, T)(T lhs) const pure nothrow @safe
+        if (isBuiltinInt!T() && (op == "+" || op == "*" || op == "-" || op == "/" || op == "%"))
+    {
+        Bigint4dpp a = Bigint4dpp(lhs);
+        return a.opBinary!op(copyOf(this));
+    }
+
+    ref Bigint4dpp opOpAssign(string op, T)(T rhs) pure nothrow @safe
+    {
+        static if (isBuiltinInt!T())
+        {
+            Bigint4dpp b = Bigint4dpp(rhs);
+            return opOpAssign!op(b);
+        }
+        else
+        {
+            static if (op == "+")
+                add(rhs);
+            else static if (op == "-")
+                sub(rhs);
+            else static if (op == "*")
+                mul(rhs);
+            else static if (op == "/")
+                this = tdivQ(rhs);
+            else static if (op == "%")
+                this = tdivR(rhs);
+            else static if (op == "&")
+                bitAnd(rhs);
+            else static if (op == "|")
+                bitIor(rhs);
+            else static if (op == "^")
+                bitXor(rhs);
+            else static assert(false, "unsupported assignment operator " ~ op);
+            return this;
+        }
+    }
+
+    bool opEquals(const ref Bigint4dpp other) const pure nothrow @safe
+    {
+        return cmp(other) == 0;
+    }
+
+    bool opEquals(T)(T rhs) const pure nothrow @safe
+        if (isBuiltinInt!T())
+    {
+        Bigint4dpp b = Bigint4dpp(rhs);
+        return opEquals(b);
+    }
+
+    int opCmp(const ref Bigint4dpp other) const pure nothrow @safe
+    {
+        return cmp(other);
+    }
+
+    int opCmp(T)(T rhs) const pure nothrow @safe
+        if (isBuiltinInt!T())
+    {
+        Bigint4dpp b = Bigint4dpp(rhs);
+        return cmp(b);
+    }
+
+    size_t toHash() const pure nothrow @safe
+    {
+        size_t h = neg ? 0x9e3779b9 : 0x85ebca6b;
+        foreach (v; d)
+            h = (h ^ v) * 16777619;
+        return h;
+    }
 }
