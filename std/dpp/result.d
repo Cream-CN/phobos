@@ -40,4 +40,13 @@ struct Result(T, E = string)
         r._value = value;
         return r;
     }
+
+    /// Create a failed result holding `error`.
+    static Result err(E error)
+    {
+        Result r;
+        r._isOk = false;
+        r._error = error;
+        return r;
+    }
 }
