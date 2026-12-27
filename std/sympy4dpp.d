@@ -1820,3 +1820,100 @@ alias parseExpr = parse;
 @property Expr I() { return constantNode("I"); }
 
 //===----------------------------------------------------------------------===//
+// Internal multiplication (needs powerImpl)
+//===----------------------------------------------------------------------===//
+
+private struct PowerEntry
+{
+    Expr base;
+    Expr exponent;
+}
+
+private Expr mulImpl(Expr[] factors)
+{
+    Expr[] flat;
+    foreach (f; factors)
+    {
+        if (f is null)
+            continue;
+        if (f.kind == Kind.mul)
+            foreach (a; f.args)
+                flat ~= a;
+        else
+            flat ~= f;
+    }
+
+    Rat coeff = Rat.one();
+    PowerEntry[] powers;
+    foreach (f; flat)
+    {
+        if (isNumberNode(f))
+        {
+            Rat r;
+            numericRat(f, r);
+            coeff = ratMul(coeff, r);
+            continue;
+        }
+        Expr base = f;
+        Expr exponent = integerNode(1);
+        if (f.kind == Kind.pow)
+        {
+            base = f.args[0];
+            exponent = f.args[1];
+        }
+        bool found = false;
+        foreach (ref p; powers)
+        {
+            if (compareExpr(p.base, base) == 0)
+            {
+                p.exponent = addImpl([p.exponent, exponent]);
+                found = true;
+                break;
+            }
+        }
+        if (!found)
+        {
+            PowerEntry p;
+            p.base = base;
+            p.exponent = exponent;
+            powers ~= p;
+        }
+    }
+
+    if (ratIsZero(coeff))
+        return integerNode(0);
+
+    Expr[] outFactors;
+    foreach (p; powers)
+    {
+        if (isNumberNode(p.exponent))
+        {
+            Rat er;
+            numericRat(p.exponent, er);
+            if (ratIsZero(er))
+                continue;
+            if (ratIsOne(er))
+            {
+                outFactors ~= p.base;
+                continue;
+            }
+        }
+        outFactors ~= powerImpl(p.base, p.exponent);
+    }
+    insertionSortExprs(outFactors);
+
+    // SymPy distributes aly numeric coefficient over a single sum
+    // factor: 2*(x + 1) -> 2*x + 2, while x*(y + 1) stays factored.
+    if (!ratIsOne(coeff) && outFactors.length == 1 &&
+        outFactors[0].kind == Kind.add)
+    {
+        Expr[] terms;
+        Expr c = rationalNode(Bigint4dpp.copyOf(coeff.n), Bigint4dpp.copyOf(coeff.d));
+        foreach (t; outFactors[0].args)
+            terms ~= mulImpl([c, t]);
+        return addImpl(terms);
+    }
+    return buildMul(coeff, outFactors);
+}
+
+//===----------------------------------------------------------------------===//
