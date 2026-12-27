@@ -28,6 +28,48 @@ class RealInfException : Exception
 }
 
 private enum long POW10_LIMIT = 1_000_000;
+private enum size_t MAX_PRECISION_BITS = 1 << 22;
+
+private size_t clampPrec(size_t p) pure nothrow @nogc @safe
+{
+    if (p < 2)
+        return 2;
+    if (p > MAX_PRECISION_BITS)
+        return MAX_PRECISION_BITS;
+    return p;
+}
+
+private bool topPos(size_t bits, long exp, out long top) pure nothrow @safe
+{
+    if (bits == 0)
+    {
+        top = exp;
+        return true;
+    }
+    if (bits > cast(size_t) long.max)
+        return false;
+    return addExpChecked(cast(long)(bits - 1), exp, top);
+}
+
+private bool addExpChecked(long a, long b, out long r) pure nothrow @safe
+{
+    if (b > 0 && a > long.max - b)
+        return false;
+    if (b < 0 && a < long.min - b)
+        return false;
+    r = a + b;
+    return true;
+}
+
+private bool subExpChecked(long a, long b, out long r) pure nothrow @safe
+{
+    if (b > 0 && a < long.min + b)
+        return false;
+    if (b < 0 && a > long.max + b)
+        return false;
+    r = a - b;
+    return true;
+}
 
 private string longToStr(long v) pure @safe
 {
@@ -62,12 +104,12 @@ struct RealInf
 
     this(size_t precisionBits) pure nothrow @safe
     {
-        prec = precisionBits < 2 ? 2 : precisionBits;
+        prec = clampPrec(precisionBits);
     }
 
     this(ref return scope const RealInf other) pure nothrow @safe
     {
-        prec = other.prec;
+        prec = clampPrec(other.prec);
         mant = Bigint4dpp.copyOf(other.mant);
         binaryExp = other.binaryExp;
         neg = other.neg;
@@ -84,7 +126,7 @@ struct RealInf
     private static RealInf makeNormalized(size_t precisionBits, Bigint4dpp m, long e, bool negative) pure nothrow @safe
     {
         RealInf r;
-        r.prec = precisionBits < 2 ? 2 : precisionBits;
+        r.prec = clampPrec(precisionBits);
         if (m.isZero())
         {
             r.mant = Bigint4dpp.zero();
@@ -105,9 +147,17 @@ struct RealInf
             if (m.bitLength() > r.prec)
             {
                 m.tdivQ2Exp(1);
+                if (e == long.max)
+                    return infinity(negative, precisionBits);
                 e += 1;
             }
-            e += cast(long) shift;
+            long shiftedE;
+            if (!addExpChecked(e, cast(long) shift, shiftedE))
+            {
+                bool posOverflow = e > 0;
+                return posOverflow ? infinity(negative, precisionBits) : zero(precisionBits);
+            }
+            e = shiftedE;
         }
         r.mant = m;
         r.binaryExp = e;
@@ -119,14 +169,14 @@ struct RealInf
     static RealInf zero(size_t precisionBits = 256) pure nothrow @safe
     {
         RealInf r;
-        r.prec = precisionBits < 2 ? 2 : precisionBits;
+        r.prec = clampPrec(precisionBits);
         return r;
     }
 
     static RealInf infinity(bool negative = false, size_t precisionBits = 256) pure nothrow @safe
     {
         RealInf r;
-        r.prec = precisionBits < 2 ? 2 : precisionBits;
+        r.prec = clampPrec(precisionBits);
         r.kind = Kind.infinity;
         r.neg = negative;
         return r;
@@ -135,7 +185,7 @@ struct RealInf
     static RealInf nan(size_t precisionBits = 256) pure nothrow @safe
     {
         RealInf r;
-        r.prec = precisionBits < 2 ? 2 : precisionBits;
+        r.prec = clampPrec(precisionBits);
         r.kind = Kind.nan;
         return r;
     }
@@ -369,8 +419,7 @@ struct RealInf
 
     void setPrecision(size_t newPrec) pure nothrow @safe
     {
-        if (newPrec < 2)
-            newPrec = 2;
+        newPrec = clampPrec(newPrec);
         if (kind != Kind.finite || mant.isZero())
         {
             prec = newPrec;
@@ -409,13 +458,27 @@ struct RealInf
         if (is(T : const RealInf))
     {
         // Preconditions: both finite and non-zero.
-        long topA = cast(long) mant.bitLength() - 1 + binaryExp;
-        long topB = cast(long) o.mant.bitLength() - 1 + o.binaryExp;
-        if (topA != topB)
+        long topA, topB;
+        bool okA = topPos(mant.bitLength(), binaryExp, topA);
+        bool okB = topPos(o.mant.bitLength(), o.binaryExp, topB);
+        if (!okA || !okB)
+        {
+            if (!okA && okB) return 1;
+            if (okA && !okB) return -1;
+            long ed, td;
+            if (!subExpChecked(binaryExp, o.binaryExp, ed))
+                ed = binaryExp > o.binaryExp ? long.max : long.min;
+            if (addExpChecked(ed, cast(long) mant.bitLength() - cast(long) o.mant.bitLength(), td))
+            {
+                if (td != 0) return td < 0 ? -1 : 1;
+            }
+            // tops equal even in the extreme-exponent path: align below
+        }
+        else if (topA != topB)
             return topA < topB ? -1 : 1;
         long minE = binaryExp < o.binaryExp ? binaryExp : o.binaryExp;
-        long da = binaryExp - minE;
-        long db = o.binaryExp - minE;
+        ulong da = cast(ulong) binaryExp - cast(ulong) minE;
+        ulong db = cast(ulong) o.binaryExp - cast(ulong) minE;
         Bigint4dpp a = Bigint4dpp.copyOf(mant);
         Bigint4dpp b = Bigint4dpp.copyOf(o.mant);
         if (da > 0) a.mul2Exp(cast(size_t) da);
@@ -488,7 +551,7 @@ struct RealInf
 
     private RealInf addCore(const ref RealInf o) const pure nothrow @safe
     {
-        size_t p = prec > o.prec ? prec : o.prec;
+        size_t p = clampPrec(prec > o.prec ? prec : o.prec);
         if (kind == Kind.nan || o.kind == Kind.nan)
             return nan(p);
         if (kind == Kind.infinity || o.kind == Kind.infinity)
@@ -519,18 +582,49 @@ struct RealInf
         // the leading bits differ by more than p+2, the smaller operand lies
         // below 1/4 ulp of the larger one and cannot change nearest-even
         // rounding at precision p.
-        long topA = cast(long) mant.bitLength() - 1 + binaryExp;
-        long topB = cast(long) o.mant.bitLength() - 1 + o.binaryExp;
-        if (topA - topB > cast(long) p + 2)
+        long topA, topB;
+        bool okA = topPos(mant.bitLength(), binaryExp, topA);
+        bool okB = topPos(o.mant.bitLength(), o.binaryExp, topB);
+        long topDiff;
+        if (!okA || !okB)
+        {
+            if (!okA && okB)
+                topDiff = long.max;
+            else if (okA && !okB)
+                topDiff = long.min;
+            else
+            {
+                long ed;
+                bool okE = subExpChecked(binaryExp, o.binaryExp, ed);
+                bool okD = addExpChecked(ed, cast(long) mant.bitLength() - cast(long) o.mant.bitLength(), topDiff);
+                if (!okE || !okD)
+                    topDiff = (binaryExp > o.binaryExp) ? long.max : long.min;
+            }
+        }
+        else if (topA == topB)
+            topDiff = 0;
+        else
+        {
+            ulong udiff = topA > topB
+                ? cast(ulong) topA - cast(ulong) topB
+                : cast(ulong) topB - cast(ulong) topA;
+            if (udiff > cast(ulong) long.max)
+                topDiff = topA > topB ? long.max : long.min;
+            else
+                topDiff = topA > topB ? cast(long) udiff : -cast(long) udiff;
+        }
+        if (topDiff > cast(long) p + 2)
             return makeNormalized(p, Bigint4dpp.copyOf(mant), binaryExp, neg);
-        if (topB - topA > cast(long) p + 2)
+        if (topDiff < -(cast(long) p + 2))
             return makeNormalized(p, Bigint4dpp.copyOf(o.mant), o.binaryExp, o.neg);
 
         long minE = binaryExp < o.binaryExp ? binaryExp : o.binaryExp;
+        ulong da = cast(ulong) binaryExp - cast(ulong) minE;
+        ulong db = cast(ulong) o.binaryExp - cast(ulong) minE;
         Bigint4dpp a = Bigint4dpp.copyOf(mant);
         Bigint4dpp b = Bigint4dpp.copyOf(o.mant);
-        a.mul2Exp(cast(size_t)(binaryExp - minE));
-        b.mul2Exp(cast(size_t)(o.binaryExp - minE));
+        if (da > 0) a.mul2Exp(cast(size_t) da);
+        if (db > 0) b.mul2Exp(cast(size_t) db);
         if (neg == o.neg)
         {
             a.add(b);
@@ -551,7 +645,7 @@ struct RealInf
     RealInf opBinary(string op, T)(auto ref const T o) const pure nothrow @safe
         if (op == "*" && is(T : const RealInf))
     {
-        size_t p = prec > o.prec ? prec : o.prec;
+        size_t p = clampPrec(prec > o.prec ? prec : o.prec);
         if (kind == Kind.nan || o.kind == Kind.nan)
             return nan(p);
         if (kind == Kind.infinity || o.kind == Kind.infinity)
@@ -564,13 +658,19 @@ struct RealInf
             return zero(p);
         Bigint4dpp m = Bigint4dpp.copyOf(mant);
         m.mul(o.mant);
-        return makeNormalized(p, m, binaryExp + o.binaryExp, neg != o.neg);
+        long e;
+        if (!addExpChecked(binaryExp, o.binaryExp, e))
+        {
+            bool posOverflow = o.binaryExp > 0;
+            return posOverflow ? infinity(neg != o.neg, p) : zero(p);
+        }
+        return makeNormalized(p, m, e, neg != o.neg);
     }
 
     RealInf opBinary(string op, T)(auto ref const T o) const pure nothrow @safe
         if (op == "/" && is(T : const RealInf))
     {
-        size_t p = prec > o.prec ? prec : o.prec;
+        size_t p = clampPrec(prec > o.prec ? prec : o.prec);
         if (kind == Kind.nan || o.kind == Kind.nan)
             return nan(p);
         if (kind == Kind.infinity && o.kind == Kind.infinity)
@@ -611,7 +711,13 @@ struct RealInf
         }
         if (remNonZero)
             q.addUi(1);
-        return makeNormalized(p, q, binaryExp - o.binaryExp - S, neg != o.neg);
+        long e0, e1;
+        if (!subExpChecked(binaryExp, o.binaryExp, e0) || !subExpChecked(e0, S, e1))
+        {
+            bool posOverflow = binaryExp > o.binaryExp;
+            return posOverflow ? infinity(neg != o.neg, p) : zero(p);
+        }
+        return makeNormalized(p, q, e1, neg != o.neg);
     }
 
     /// Square root rounded to the current precision. Negative values yield NaN.
@@ -645,20 +751,10 @@ struct RealInf
         return makeNormalized(prec, q, (binaryExp - cast(long) S) / 2, false);
     }
 
-    /// Raises this value to an integer power.
-    RealInf pow(long n) const pure nothrow @safe
+    private RealInf powUnsigned(ulong e) const pure nothrow @safe
     {
-        if (n == 0)
-            return fromLong(1, prec);
-        if (n < 0)
-        {
-            RealInf inv = fromLong(1, prec);
-            inv = inv / this;
-            return inv.pow(-n);
-        }
         RealInf base = this;
         RealInf result = fromLong(1, prec);
-        ulong e = cast(ulong) n;
         while (e != 0)
         {
             if (e & 1)
@@ -668,6 +764,22 @@ struct RealInf
                 base = base * base;
         }
         return result;
+    }
+
+    /// Raises this value to an integer power.
+    RealInf pow(long n) const pure nothrow @safe
+    {
+        if (n == 0)
+            return fromLong(1, prec);
+        if (n < 0)
+        {
+            // Use the unsigned magnitude so long.min does not overflow on
+            // negation (which previously recursed forever and smashed the stack).
+            ulong magnitude = 0UL - cast(ulong) n;
+            RealInf inv = fromLong(1, prec) / this;
+            return inv.powUnsigned(magnitude);
+        }
+        return powUnsigned(cast(ulong) n);
     }
 
     // ---- elementary transcendental functions -------------------------
@@ -1257,7 +1369,7 @@ struct RealInf
     /// Raises this value to a real power. Negative bases require an integral exponent.
     RealInf pow(RealInf y) const pure nothrow @safe
     {
-        size_t p = prec > y.prec ? prec : y.prec;
+        size_t p = clampPrec(prec > y.prec ? prec : y.prec);
         if (kind == Kind.nan || y.kind == Kind.nan)
             return nan(p);
         if (y.isZero())
@@ -1424,6 +1536,10 @@ struct RealInf
             return "0";
         if (sigDigits < 1)
             sigDigits = 1;
+        if (sigDigits > cast(size_t) POW10_LIMIT)
+            throw new RealInfException("RealInf: requested significant digits out of range");
+        if (binaryExp > 17_000_000 || binaryExp < -17_000_000)
+            throw new RealInfException("RealInf: decimal conversion range too large");
 
         // Decimal exponent estimate: floor(log10(2^topBit)) is either the
         // true floor(log10(|x|)) or one below it, because the mantissa lies
@@ -1438,6 +1554,9 @@ struct RealInf
             magnitudeGePow10(cand))
             ++k;
 
+        if (k > cast(long) POW10_LIMIT + cast(long) sigDigits ||
+            k < -cast(long) POW10_LIMIT - cast(long) sigDigits)
+            throw new RealInfException("RealInf: decimal conversion range too large");
         long scale = cast(long) sigDigits - 1 - k;
         Bigint4dpp num = Bigint4dpp.copyOf(mant);
         Bigint4dpp den = Bigint4dpp(1);
