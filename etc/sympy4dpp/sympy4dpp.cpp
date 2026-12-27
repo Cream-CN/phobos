@@ -2901,3 +2901,118 @@ ExprPtr subs(const ExprPtr &e,
     return subsImpl(e, replacements);
 }
 
+//===----------------------------------------------------------------------===//
+// Differentiation
+//===----------------------------------------------------------------------===//
+
+namespace {
+
+ExprPtr diffImpl(const ExprPtr &e, const ExprPtr &sym) {
+    if (!containsExpr(e, sym))
+        return integerNode(0);
+
+    switch (e->kind) {
+    case Kind::Symbol:
+    case Kind::Constant:
+        return equals(e, sym) ? integerNode(1) : integerNode(0);
+    case Kind::Integer:
+    case Kind::Rational:
+        return integerNode(0);
+    case Kind::Add: {
+        std::vector<ExprPtr> out;
+        for (const auto &a : e->args)
+            out.push_back(diffImpl(a, sym));
+        return addImpl(out);
+    }
+    case Kind::Mul: {
+        std::vector<ExprPtr> terms;
+        for (std::size_t i = 0; i < e->args.size(); ++i) {
+            ExprPtr d = diffImpl(e->args[i], sym);
+            if (isInteger(d) && d->num == 0)
+                continue;
+            std::vector<ExprPtr> factors;
+            factors.push_back(d);
+            for (std::size_t j = 0; j < e->args.size(); ++j)
+                if (j != i)
+                    factors.push_back(e->args[j]);
+            terms.push_back(mulImpl(factors));
+        }
+        return addImpl(terms);
+    }
+    case Kind::Pow: {
+        const ExprPtr &u = e->args[0];
+        const ExprPtr &v = e->args[1];
+        const bool du = containsExpr(u, sym);
+        const bool dv = containsExpr(v, sym);
+        if (!du && !dv)
+            return integerNode(0);
+        if (du && !dv) {
+            ExprPtr factor = mulImpl({v, powerImpl(u, addImpl({v, integerNode(-1)}))});
+            return mulImpl({factor, diffImpl(u, sym)});
+        }
+        if (!du && dv) {
+            return mulImpl({e, functionImpl("log", u), diffImpl(v, sym)});
+        }
+        ExprPtr inner = addImpl({
+            mulImpl({diffImpl(v, sym), functionImpl("log", u)}),
+            mulImpl({v, diffImpl(u, sym), powerImpl(u, integerNode(-1))}),
+        });
+        return mulImpl({e, inner});
+    }
+    case Kind::Function: {
+        if (e->args.size() != 1)
+            return functionImpl("Derivative", mulImpl({e, sym}));
+        const ExprPtr &u = e->args[0];
+        const ExprPtr du = diffImpl(u, sym);
+        if (e->name == "sin")
+            return mulImpl({functionImpl("cos", u), du});
+        if (e->name == "cos")
+            return mulImpl({neg(functionImpl("sin", u)), du});
+        if (e->name == "tan") {
+            ExprPtr sec2 = addImpl({powerImpl(functionImpl("tan", u), integerNode(2)),
+                                    integerNode(1)});
+            return mulImpl({sec2, du});
+        }
+        if (e->name == "exp")
+            return mulImpl({e, du});
+        if (e->name == "log")
+            return mulImpl({du, powerImpl(u, integerNode(-1))});
+        if (e->name == "atan")
+            return mulImpl({du, powerImpl(addImpl({powerImpl(u, integerNode(2)), integerNode(1)}),
+                                         integerNode(-1))});
+        if (e->name == "sinh")
+            return mulImpl({functionImpl("cosh", u), du});
+        if (e->name == "cosh")
+            return mulImpl({functionImpl("sinh", u), du});
+        if (e->name == "tanh") {
+            ExprPtr sech2 = addImpl({integerNode(1),
+                                     neg(powerImpl(functionImpl("tanh", u), integerNode(2)))});
+            return mulImpl({sech2, du});
+        }
+        // Unknown functions: represent as Derivative(f(u), u) * u'.
+        auto out = makeNode(Kind::Function);
+        out->name = "Derivative";
+        out->args = {e, sym};
+        return mulImpl({out, du});
+    }
+    }
+    return integerNode(0);
+}
+
+} // namespace
+
+ExprPtr diff(const ExprPtr &e, const ExprPtr &sym) { return diffImpl(e, sym); }
+
+ExprPtr diff(const ExprPtr &e, const ExprPtr &sym, int order) {
+    if (order < 0)
+        throw SympyError("derivative order must be non-negative");
+    ExprPtr cur = e;
+    for (int i = 0; i < order; ++i)
+        cur = diffImpl(cur, sym);
+    return cur;
+}
+
+ExprPtr diff(const ExprPtr &e, const std::string &symbolName) {
+    return diffImpl(e, symbol(symbolName));
+}
+
