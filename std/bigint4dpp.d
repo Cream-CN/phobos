@@ -918,4 +918,107 @@ public:
         sub(t);
     }
 
+    /// Truncating division (round toward zero), GMP `mpz_tdiv_*`.
+    void tdivQR(const ref Bigint4dpp divisor, out Bigint4dpp quotient,
+        out Bigint4dpp remainder) const pure nothrow @safe
+    {
+        assert(divisor.d.length != 0, "Bigint4dpp: division by zero");
+        uint[] q, r;
+        divModAbs(d, divisor.d, q, r);
+        quotient.take(q, (neg != divisor.neg) && q.length > 0);
+        quotient.normalize();
+        remainder.take(r, neg);
+        remainder.normalize();
+    }
+
+    Bigint4dpp tdivQ(const ref Bigint4dpp divisor) const pure nothrow @safe
+    {
+        Bigint4dpp q, r;
+        tdivQR(divisor, q, r);
+        return q;
+    }
+
+    Bigint4dpp tdivR(const ref Bigint4dpp divisor) const pure nothrow @safe
+    {
+        Bigint4dpp q, r;
+        tdivQR(divisor, q, r);
+        return r;
+    }
+
+    /// Floor division (round toward negative infinity), GMP `mpz_fdiv_*`.
+    void fdivQR(const ref Bigint4dpp divisor, out Bigint4dpp quotient,
+        out Bigint4dpp remainder) const pure nothrow @safe
+    {
+        Bigint4dpp q, r;
+        tdivQR(divisor, q, r);
+        if (!r.isZero() && (neg != divisor.neg))
+        {
+            q.subUi(1);
+            r.add(divisor);
+        }
+        quotient = q;
+        remainder = r;
+    }
+
+    Bigint4dpp fdivQ(const ref Bigint4dpp divisor) const pure nothrow @safe
+    {
+        Bigint4dpp q, r;
+        fdivQR(divisor, q, r);
+        return q;
+    }
+
+    Bigint4dpp fdivR(const ref Bigint4dpp divisor) const pure nothrow @safe
+    {
+        Bigint4dpp q, r;
+        fdivQR(divisor, q, r);
+        return r;
+    }
+
+    /// Ceiling division (round toward positive infinity), GMP `mpz_cdiv_*`.
+    void cdivQR(const ref Bigint4dpp divisor, out Bigint4dpp quotient,
+        out Bigint4dpp remainder) const pure nothrow @safe
+    {
+        Bigint4dpp q, r;
+        tdivQR(divisor, q, r);
+        if (!r.isZero() && (neg == divisor.neg))
+        {
+            q.addUi(1);
+            r.sub(divisor);
+        }
+        quotient = q;
+        remainder = r;
+    }
+
+    Bigint4dpp cdivQ(const ref Bigint4dpp divisor) const pure nothrow @safe
+    {
+        Bigint4dpp q, r;
+        cdivQR(divisor, q, r);
+        return q;
+    }
+
+    Bigint4dpp cdivR(const ref Bigint4dpp divisor) const pure nothrow @safe
+    {
+        Bigint4dpp q, r;
+        cdivQR(divisor, q, r);
+        return r;
+    }
+
+    bool divisible(const ref Bigint4dpp divisor) const pure nothrow @safe
+    {
+        if (divisor.d.length == 0)
+            return d.length == 0;
+        uint[] q, r;
+        divModAbs(d, divisor.d, q, r);
+        size_t n = r.length;
+        while (n > 0 && r[n - 1] == 0)
+            --n;
+        return n == 0;
+    }
+
+    bool divisibleUi(ulong v) const pure nothrow @safe
+    {
+        Bigint4dpp t = Bigint4dpp.fromUlong(v);
+        return divisible(t);
+    }
+
 }
