@@ -173,7 +173,9 @@ private:
         return r;
     }
 
-    static uint[] mulArr(const(uint)[] a, const(uint)[] b) pure nothrow @safe
+    private enum size_t KARATSUBA_THRESHOLD = 32;
+
+    static uint[] mulArrSchoolbook(const(uint)[] a, const(uint)[] b) pure nothrow @safe
     {
         if (a.length == 0 || b.length == 0)
             return null;
@@ -200,6 +202,25 @@ private:
             }
         }
         return r;
+    }
+
+    static void addInto(uint[] dst, size_t offset, const(uint)[] src) pure nothrow @safe
+    {
+        ulong carry = 0;
+        size_t i = 0;
+        for (; i < src.length; ++i)
+        {
+            ulong s = cast(ulong) dst[offset + i] + src[i] + carry;
+            dst[offset + i] = cast(uint) s;
+            carry = s >> 32;
+        }
+        while (carry != 0 && offset + i < dst.length)
+        {
+            ulong s = cast(ulong) dst[offset + i] + carry;
+            dst[offset + i] = cast(uint) s;
+            carry = s >> 32;
+            ++i;
+        }
     }
 
     void mulSmallAdd(uint m, uint add) pure nothrow @safe
