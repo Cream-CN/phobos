@@ -805,4 +805,117 @@ public:
         return cmp(t);
     }
 
+    // ---- arithmetic --------------------------------------------------
+
+    private void addSigned(const ref Bigint4dpp other, bool subtract) pure nothrow @safe
+    {
+        bool bneg = other.neg;
+        if (subtract && other.d.length != 0)
+            bneg = !bneg;
+        if (d.length == 0)
+        {
+            take(other.d.length ? other.d.dup : null, bneg);
+            return;
+        }
+        if (other.d.length == 0)
+            return;
+        if (neg == bneg)
+        {
+            auto r = addArr(d, other.d);
+            take(r, neg);
+        }
+        else
+        {
+            int c = cmpArr(d, other.d);
+            if (c == 0)
+            {
+                clear();
+            }
+            else if (c > 0)
+            {
+                auto r = subArr(d, other.d);
+                take(r, neg);
+            }
+            else
+            {
+                auto r = subArr(other.d, d);
+                take(r, bneg);
+            }
+        }
+    }
+
+    void add(const ref Bigint4dpp other) pure nothrow @safe
+    {
+        auto rhs = copyOf(other);
+        addSigned(rhs, false);
+    }
+
+    void sub(const ref Bigint4dpp other) pure nothrow @safe
+    {
+        auto rhs = copyOf(other);
+        addSigned(rhs, true);
+    }
+
+    void mul(const ref Bigint4dpp other) pure nothrow @safe
+    {
+        if (d.length == 0 || other.d.length == 0)
+        {
+            clear();
+            return;
+        }
+        bool sign = neg != other.neg;
+        auto r = mulArr(d, other.d);
+        take(r, sign);
+    }
+
+    void addUi(ulong v) pure nothrow @safe
+    {
+        Bigint4dpp t = Bigint4dpp.fromUlong(v);
+        add(t);
+    }
+
+    void subUi(ulong v) pure nothrow @safe
+    {
+        Bigint4dpp t = Bigint4dpp.fromUlong(v);
+        sub(t);
+    }
+
+    void mulUi(ulong v) pure nothrow @safe
+    {
+        Bigint4dpp t = Bigint4dpp.fromUlong(v);
+        mul(t);
+    }
+
+    void addSi(long v) pure nothrow @safe
+    {
+        Bigint4dpp t = Bigint4dpp(v);
+        add(t);
+    }
+
+    void subSi(long v) pure nothrow @safe
+    {
+        Bigint4dpp t = Bigint4dpp(v);
+        sub(t);
+    }
+
+    void mulSi(long v) pure nothrow @safe
+    {
+        Bigint4dpp t = Bigint4dpp(v);
+        mul(t);
+    }
+
+    void addmul(const ref Bigint4dpp a, const ref Bigint4dpp b) pure nothrow @safe
+    {
+        Bigint4dpp t = copyOf(a);
+        t.mul(b);
+        add(t);
+    }
+
+    void submul(const ref Bigint4dpp a, const ref Bigint4dpp b) pure nothrow @safe
+    {
+        Bigint4dpp t = copyOf(a);
+        t.mul(b);
+        sub(t);
+    }
+
 }
