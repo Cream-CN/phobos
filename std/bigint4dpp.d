@@ -1187,4 +1187,166 @@ public:
         return q;
     }
 
+    // ---- bitwise operations (two's complement, GMP semantics) -------
+
+    void bitAnd(const ref Bigint4dpp other) pure nothrow @safe
+    {
+        size_t n = (d.length > other.d.length ? d.length : other.d.length) + 1;
+        auto a = twos(this, n);
+        auto b = twos(other, n);
+        foreach (i; 0 .. n)
+            a[i] &= b[i];
+        fromTwos(a, this);
+    }
+
+    void bitIor(const ref Bigint4dpp other) pure nothrow @safe
+    {
+        size_t n = (d.length > other.d.length ? d.length : other.d.length) + 1;
+        auto a = twos(this, n);
+        auto b = twos(other, n);
+        foreach (i; 0 .. n)
+            a[i] |= b[i];
+        fromTwos(a, this);
+    }
+
+    void bitXor(const ref Bigint4dpp other) pure nothrow @safe
+    {
+        size_t n = (d.length > other.d.length ? d.length : other.d.length) + 1;
+        auto a = twos(this, n);
+        auto b = twos(other, n);
+        foreach (i; 0 .. n)
+            a[i] ^= b[i];
+        fromTwos(a, this);
+    }
+
+    void bitCom() pure nothrow @safe
+    {
+        // mpz_com(x) = -x - 1
+        Bigint4dpp t = Bigint4dpp(1);
+        add(t);
+        negate();
+    }
+
+    // ---- number theoretic functions ----------------------------------
+
+    static Bigint4dpp gcdOf(Bigint4dpp a, Bigint4dpp b) pure nothrow @safe
+    {
+        Bigint4dpp x = a.d.length ? copyOf(a) : Bigint4dpp.zero();
+        Bigint4dpp y = b.d.length ? copyOf(b) : Bigint4dpp.zero();
+        if (x.d.length == 0)
+        {
+            y.neg = false;
+            return y;
+        }
+        if (y.d.length == 0)
+        {
+            x.neg = false;
+            return x;
+        }
+        while (!y.isZero())
+        {
+            auto q = x.tdivQ(y);
+            auto r = x.tdivR(y);
+            x = y;
+            y = r;
+        }
+        x.neg = false;
+        return x;
+    }
+
+    static Bigint4dpp lcmOf(Bigint4dpp a, Bigint4dpp b) pure nothrow @safe
+    {
+        if (a.isZero() || b.isZero())
+            return Bigint4dpp.zero();
+        Bigint4dpp g = gcdOf(a, b);
+        Bigint4dpp q = a.tdivQ(g);
+        q.mul(b);
+        q.neg = false;
+        return q;
+    }
+
+    void powm(const ref Bigint4dpp exp, const ref Bigint4dpp mod) pure nothrow @safe
+    {
+        assert(!mod.isZero(), "Bigint4dpp: modulus is zero");
+        Bigint4dpp modulus = mod.d.length ? copyOf(mod) : Bigint4dpp.zero();
+        modulus.neg = false;
+        if (modulus.d.length == 1 && modulus.d[0] == 1)
+        {
+            clear();
+            return;
+        }
+        Bigint4dpp result = Bigint4dpp(1);
+        Bigint4dpp base = this;
+        Bigint4dpp e = copyOf(exp);
+        bool negativeExp = e.neg;
+        if (negativeExp)
+        {
+            e.neg = false;
+            Bigint4dpp inv;
+            bool ok = inverse(base, modulus, inv);
+            assert(ok, "Bigint4dpp: base has no inverse for negative exponent");
+            base = inv;
+        }
+        base = base.tdivR(modulus);
+        if (base.neg)
+            base.add(modulus);
+        while (!e.isZero())
+        {
+            if (e.testBit(0))
+            {
+                result.mul(base);
+                result = result.tdivR(modulus);
+                if (result.neg)
+                    result.add(modulus);
+            }
+            e.tdivQ2Exp(1);
+            if (!e.isZero())
+            {
+                base.mul(base);
+                base = base.tdivR(modulus);
+                if (base.neg)
+                    base.add(modulus);
+            }
+        }
+        this = result;
+    }
+
+    static bool inverse(Bigint4dpp a, Bigint4dpp mod, out Bigint4dpp result) pure nothrow @safe
+    {
+        if (mod.isZero())
+            return false;
+        Bigint4dpp m = copyOf(mod);
+        m.neg = false;
+        if (m.d.length == 1 && m.d[0] == 1)
+        {
+            result = Bigint4dpp.zero();
+            return true;
+        }
+        Bigint4dpp r0 = m;
+        Bigint4dpp r1 = a.tdivR(m);
+        if (r1.neg)
+            r1.add(m);
+        Bigint4dpp t0 = Bigint4dpp.zero();
+        Bigint4dpp t1 = Bigint4dpp(1);
+        while (!r1.isZero())
+        {
+            Bigint4dpp q, r;
+            r0.tdivQR(r1, q, r);
+            Bigint4dpp qt = q.mulTo(t1);
+            Bigint4dpp nt = t0;
+            nt.sub(qt);
+            r0 = r1;
+            r1 = r;
+            t0 = t1;
+            t1 = nt;
+        }
+        if (!(r0.d.length == 1 && r0.d[0] == 1))
+            return false;
+        t0 = t0.tdivR(m);
+        if (t0.neg)
+            t0.add(m);
+        result = t0;
+        return true;
+    }
+
 }
