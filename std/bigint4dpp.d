@@ -223,6 +223,38 @@ private:
         }
     }
 
+    static uint[] mulArr(const(uint)[] a, const(uint)[] b) pure nothrow @safe
+    {
+        if (a.length == 0 || b.length == 0)
+            return null;
+        if (a.length < KARATSUBA_THRESHOLD || b.length < KARATSUBA_THRESHOLD)
+            return mulArrSchoolbook(a, b);
+
+        const size_t maxLen = a.length > b.length ? a.length : b.length;
+        const size_t m = maxLen / 2;
+        if (m == 0)
+            return mulArrSchoolbook(a, b);
+
+        const(uint)[] a0 = a[0 .. (m < a.length ? m : a.length)];
+        const(uint)[] a1 = a.length > m ? a[m .. $] : null;
+        const(uint)[] b0 = b[0 .. (m < b.length ? m : b.length)];
+        const(uint)[] b1 = b.length > m ? b[m .. $] : null;
+
+        auto z0 = mulArr(a0, b0);
+        auto z2 = mulArr(a1, b1);
+        auto sa = addArr(a0, a1);
+        auto sb = addArr(b0, b1);
+        auto z1 = mulArr(sa, sb);
+        z1 = subArr(z1, z0);
+        z1 = subArr(z1, z2);
+
+        auto r = new uint[a.length + b.length + 2];
+        addInto(r, 0, z0);
+        addInto(r, m, z1);
+        addInto(r, 2 * m, z2);
+        return r;
+    }
+
     void mulSmallAdd(uint m, uint add) pure nothrow @safe
     {
         ulong carry = add;
