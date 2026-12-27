@@ -3939,3 +3939,242 @@ private Expr factorImpl(Expr e)
 Expr factor(Expr e) { return factorImpl(e); }
 
 //===----------------------------------------------------------------------===//
+// Rational simplification and common algebra interfaces
+//===----------------------------------------------------------------------===//
+
+private struct NumDen
+{
+    Expr num;
+    Expr den;
+}
+
+private NumDen splitNumDen(Expr e)
+{
+    Rat coeff = Rat.one();
+    Expr[] numFactors;
+    Expr[] denFactors;
+
+    void addFactor(Expr f)
+    {
+        if (isNumberNode(f))
+        {
+            Rat r;
+            numericRat(f, r);
+            coeff = ratMul(coeff, r);
+            return;
+        }
+        if (f.kind == Kind.pow)
+        {
+            Rat er;
+            if (numericRat(f.args[1], er) && ratSign(er) < 0)
+            {
+                Rat pos = ratNeg(er);
+                if (ratIsOne(pos))
+                    denFactors ~= f.args[0];
+                else
+                    denFactors ~= powRaw(f.args[0],
+                        rationalNode(Bigint4dpp.copyOf(pos.n), Bigint4dpp.copyOf(pos.d)));
+                return;
+            }
+        }
+        numFactors ~= f;
+    }
+
+    if (e.kind == Kind.mul)
+        foreach (f; e.args)
+            addFactor(f);
+    else
+        addFactor(e);
+
+    if (ratSign(coeff) < 0)
+    {
+        numFactors ~= integerNode(-1);
+        coeff = ratNeg(coeff);
+    }
+    if (!(coeff.n.cmpSi(1) == 0 && coeff.d.cmpSi(1) == 0))
+    {
+        if (coeff.n.cmpSi(1) != 0)
+            numFactors ~= integerNode(coeff.n);
+        if (coeff.d.cmpSi(1) != 0)
+            denFactors ~= integerNode(coeff.d);
+    }
+    NumDen outv;
+    outv.num = mulImpl(numFactors);
+    outv.den = mulImpl(denFactors);
+    return outv;
+}
+
+private Expr rebuildFraction(Expr num, Expr den)
+{
+    if (isOneExpr(den))
+        return num;
+    return mulImpl([num, powerImpl(den, integerNode(-1))]);
+}
+
+private Expr cancelImpl(Expr e)
+{
+    NumDen nd = splitNumDen(e);
+    if (isOneExpr(nd.den))
+        return e;
+
+    string[] ns = sympyFreeSymbols(nd.num);
+    string[] ds = sympyFreeSymbols(nd.den);
+    string[] all;
+    foreach (n; ns)
+        all ~= n;
+    foreach (dname; ds)
+    {
+        bool found = false;
+        foreach (a; all)
+            if (a == dname)
+                found = true;
+        if (!found)
+            all ~= dname;
+    }
+    if (all.length == 1)
+    {
+        Expr x = symbolNode(all[0]);
+        PolyData np, dp;
+        if (exprToPoly(nd.num, x, np) && exprToPoly(nd.den, x, dp))
+        {
+            PolyData g = polyGcd(np, dp);
+            if (polyDegree(g) > 0)
+            {
+                PolyData nq, nr, dq, dr;
+                polyDivMod(np, g, nq, nr);
+                polyDivMod(dp, g, dq, dr);
+                Expr nExpr = polyToExpr(nq, x);
+                Expr dExpr = polyToExpr(dq, x);
+                if (isZeroExpr(dExpr))
+                    return e;
+                return rebuildFraction(nExpr, dExpr);
+            }
+        }
+    }
+    return e;
+}
+
+private struct SinCosPair
+{
+    string key;
+    bool hasSin;
+    bool hasCos;
+    Rat sinCoeff;
+    Rat cosCoeff;
+    Expr sinTerm;
+    Expr cosTerm;
+}
+
+private Expr simplifyImpl(Expr e)
+{
+    if (e is null)
+        return e;
+    switch (e.kind)
+    {
+        case Kind.integer:
+        case Kind.rational:
+        case Kind.symbol:
+        case Kind.constant:
+            return e;
+        case Kind.pow:
+        {
+            Expr b = simplifyImpl(e.args[0]);
+            Expr x = simplifyImpl(e.args[1]);
+            return powerImpl(b, x);
+        }
+        case Kind.mul:
+        {
+            Expr[] fs;
+            foreach (f; e.args)
+                fs ~= simplifyImpl(f);
+            return cancelImpl(mulImpl(fs));
+        }
+        case Kind.func:
+        {
+            Expr[] args;
+            foreach (a; e.args)
+                args ~= simplifyImpl(a);
+            if (args.length == 1)
+                return functionImpl(e.name, args[0]);
+            auto outv = makeNode(Kind.func);
+            outv.name = e.name;
+            outv.args = args;
+            return outv;
+        }
+        case Kind.add:
+        {
+            Expr[] others;
+            SinCosPair[] pairs;
+            foreach (raw; e.args)
+            {
+                Expr t = simplifyImpl(raw);
+                SplitTerm s = splitCoeff(t);
+                bool handled = false;
+                if (s.rest !is null && s.rest.kind == Kind.pow)
+                {
+                    Expr base = s.rest.args[0];
+                    Bigint4dpp exp;
+                    if (asIntegerValue(s.rest.args[1], exp) && exp.cmpSi(2) == 0 &&
+                        base.kind == Kind.func && base.args.length == 1 &&
+                        (base.name == "sin" || base.name == "cos"))
+                    {
+                        string key = str(base.args[0]);
+                        SinCosPair* found = null;
+                        foreach (ref p; pairs)
+                            if (p.key == key)
+                                found = &p;
+                        if (found is null)
+                        {
+                            SinCosPair np;
+                            np.key = key;
+                            np.hasSin = false;
+                            np.hasCos = false;
+                            np.sinCoeff = Rat.zero();
+                            np.cosCoeff = Rat.zero();
+                            pairs ~= np;
+                            found = &pairs[$ - 1];
+                        }
+                        if (base.name == "sin")
+                        {
+                            found.hasSin = true;
+                            found.sinCoeff = copyRat(s.coeff);
+                            found.sinTerm = t;
+                        }
+                        else
+                        {
+                            found.hasCos = true;
+                            found.cosCoeff = copyRat(s.coeff);
+                            found.cosTerm = t;
+                        }
+                        handled = true;
+                    }
+                }
+                if (!handled)
+                    others ~= t;
+            }
+            foreach (p; pairs)
+            {
+                if (p.hasSin && p.hasCos && ratEq(p.sinCoeff, p.cosCoeff) &&
+                    ratSign(p.sinCoeff) > 0)
+                {
+                    others ~= rationalNode(Bigint4dpp.copyOf(p.sinCoeff.n),
+                                           Bigint4dpp.copyOf(p.sinCoeff.d));
+                }
+                else
+                {
+                    if (p.hasSin)
+                        others ~= p.sinTerm;
+                    if (p.hasCos)
+                        others ~= p.cosTerm;
+                }
+            }
+            return cancelImpl(addImpl(others));
+        }
+        default:
+            return e;
+    }
+    return e;
+}
+
+/// Put a rational expression over a common denominator.
+private Expr togetherImpl(Expr e)
