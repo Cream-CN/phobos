@@ -95,4 +95,10 @@ struct Result(T, E = string)
     {
         return _isOk ? _value : fallback;
     }
+
+    /// Return the value if successful, otherwise compute it from the error.
+    T unwrapOrElse(F)(F fallback) const
+    {
+        return _isOk ? _value : fallback(_error);
+    }
 }
