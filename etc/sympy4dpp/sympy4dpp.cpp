@@ -2847,3 +2847,57 @@ ExprPtr cancel(const ExprPtr &e) { return cancelImpl(e); }
 
 ExprPtr simplify(const ExprPtr &e) { return simplifyImpl(e); }
 
+//===----------------------------------------------------------------------===//
+// Substitution
+//===----------------------------------------------------------------------===//
+
+namespace {
+
+ExprPtr subsImpl(const ExprPtr &e,
+                 const std::vector<std::pair<ExprPtr, ExprPtr>> &repl) {
+    for (const auto &kv : repl) {
+        if (equals(e, kv.first))
+            return kv.second;
+    }
+    if (e->kind == Kind::Integer || e->kind == Kind::Rational ||
+        e->kind == Kind::Symbol || e->kind == Kind::Constant)
+        return e;
+    if (e->kind == Kind::Function) {
+        std::vector<ExprPtr> args;
+        for (const auto &a : e->args)
+            args.push_back(subsImpl(a, repl));
+        if (args.size() == 1)
+            return functionImpl(e->name, args[0]);
+        auto out = makeNode(Kind::Function);
+        out->name = e->name;
+        out->args = args;
+        return out;
+    }
+    std::vector<ExprPtr> args;
+    for (const auto &a : e->args)
+        args.push_back(subsImpl(a, repl));
+    if (e->kind == Kind::Add)
+        return addImpl(args);
+    if (e->kind == Kind::Mul)
+        return mulImpl(args);
+    if (e->kind == Kind::Pow)
+        return powerImpl(args[0], args[1]);
+    return e;
+}
+
+} // namespace
+
+ExprPtr subs(const ExprPtr &e, const ExprPtr &sym, const ExprPtr &replacement) {
+    return subsImpl(e, {{sym, replacement}});
+}
+
+ExprPtr subs(const ExprPtr &e, const std::string &symbolName,
+             const ExprPtr &replacement) {
+    return subs(e, symbol(symbolName), replacement);
+}
+
+ExprPtr subs(const ExprPtr &e,
+             const std::vector<std::pair<ExprPtr, ExprPtr>> &replacements) {
+    return subsImpl(e, replacements);
+}
+
