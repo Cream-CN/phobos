@@ -4987,3 +4987,141 @@ Expr integrate(Expr e, Expr x) { return integrateExpr(e, x); }
 Expr integrate(Expr e, string symbolName) { return integrateExpr(e, symbol(symbolName)); }
 
 //--- solve ---
+
+private Expr simplifyForSolve(Expr e) { return simplifyImpl(e); }
+
+private double approxDouble(Expr e)
+{
+    try
+    {
+        return evalToReal(e).toDouble();
+    }
+    catch (Exception)
+    {
+        return 0.0;
+    }
+}
+
+private Expr solveCoeffAt(SymCoeff[] coeffs, int d)
+{
+    Expr c;
+    if (symCoeffGet(coeffs, d, c))
+        return c;
+    return integerNode(0);
+}
+
+private void solveImpl(Expr expr, Expr x, ref Expr[] roots, int depth)
+{
+    if (depth > 16)
+        throw new SympyException("solve recursion limit exceeded");
+
+    SymCoeff[] coeffs;
+    if (!collectPolySymbolic(expr, x, coeffs))
+        throw new SympyException("solve currently supports polynomial equations only");
+    if (coeffs.length == 0)
+        return;
+    int deg = coeffs[$ - 1].deg;
+    if (deg <= 0)
+        return;
+
+    if (deg == 1)
+    {
+        Expr a = solveCoeffAt(coeffs, 1);
+        Expr b = solveCoeffAt(coeffs, 0);
+        roots ~= simplifyForSolve(negExpr(divExpr(b, a)));
+        return;
+    }
+    if (deg == 2)
+    {
+        Expr a = solveCoeffAt(coeffs, 2);
+        Expr b = solveCoeffAt(coeffs, 1);
+        Expr c = solveCoeffAt(coeffs, 0);
+        Expr disc = simplifyForSolve(subExpr(mulImpl([b, b]), mulImpl([integerNode(4), a, c])));
+        Expr sqrtDisc = powerImpl(disc, rationalNode(Bigint4dpp(1), Bigint4dpp(2)));
+        Expr denom = mulImpl([integerNode(2), a]);
+        Expr r1 = simplifyForSolve(divExpr(subExpr(negExpr(b), sqrtDisc), denom));
+        Expr r2 = simplifyForSolve(divExpr(addImpl([negExpr(b), sqrtDisc]), denom));
+        roots ~= r1;
+        if (compareExpr(r1, r2) != 0)
+            roots ~= r2;
+        return;
+    }
+
+    Expr factored = factorImpl(expr);
+    if (compareExpr(factored, expr) == 0)
+        throw new SympyException("solve cannot solve polynomial of degree " ~ longToString(deg));
+    if (factored.kind == Kind.mul)
+    {
+        foreach (f; factored.args)
+        {
+            if (sympyIsConstant(f) && !containsExpr(f, x))
+                continue;
+            solveImpl(f, x, roots, depth + 1);
+        }
+        return;
+    }
+    throw new SympyException("solve cannot split polynomial into solvable factors");
+}
+
+/// Solve a polynomial equation `e == 0` for `x`.
+Expr[] solve(Expr e, Expr x)
+{
+    if (e.kind == Kind.func && e.name == "Eq" && e.args.length == 2)
+        e = subExpr(e.args[0], e.args[1]);
+    Expr[] roots;
+    solveImpl(e, x, roots, 0);
+
+    Expr[] unique;
+    foreach (r; roots)
+    {
+        bool seen = false;
+        foreach (u; unique)
+            if (compareExpr(r, u) == 0)
+                seen = true;
+        if (!seen)
+            unique ~= r;
+    }
+    bool allConstant = true;
+    foreach (r; unique)
+        if (!sympyIsConstant(r))
+            allConstant = false;
+    if (allConstant)
+    {
+        for (size_t i = 1; i < unique.length; ++i)
+        {
+            Expr key = unique[i];
+            double kv = approxDouble(key);
+            size_t j = i;
+            while (j > 0 && kv < approxDouble(unique[j - 1]))
+            {
+                unique[j] = unique[j - 1];
+                --j;
+            }
+            unique[j] = key;
+        }
+    }
+    return unique;
+}
+
+Expr[] solve(Expr e, string symbolName) { return solve(e, symbol(symbolName)); }
+
+/// SymPy-style `Eq(lhs, rhs)` helper.
+Expr Eq(Expr lhs, Expr rhs)
+{
+    return func("Eq", [lhs, rhs]);
+}
+
+Expr lhs(Expr eq)
+{
+    if (eq.kind == Kind.func && eq.name == "Eq" && eq.args.length == 2)
+        return eq.args[0];
+    return eq;
+}
+
+Expr rhs(Expr eq)
+{
+    if (eq.kind == Kind.func && eq.name == "Eq" && eq.args.length == 2)
+        return eq.args[1];
+    return integerNode(0);
+}
+
