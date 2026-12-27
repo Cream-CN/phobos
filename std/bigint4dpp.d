@@ -1877,3 +1877,64 @@ void mpz_com(ref Bigint4dpp rop, const ref Bigint4dpp a) pure nothrow @safe
     rop.bitCom();
 }
 
+void mpz_mul_2exp(ref Bigint4dpp rop, const ref Bigint4dpp a, size_t n) pure nothrow @safe
+{
+    rop = a;
+    rop.mul2Exp(n);
+}
+
+void mpz_tdiv_q_2exp(ref Bigint4dpp rop, const ref Bigint4dpp a, size_t n) pure nothrow @safe
+{
+    rop = a;
+    rop.tdivQ2Exp(n);
+}
+
+void mpz_fdiv_q_2exp(ref Bigint4dpp rop, const ref Bigint4dpp a, size_t n) pure nothrow @safe
+{
+    rop = a;
+    rop.fdivQ2Exp(n);
+}
+
+int mpz_tstbit(const ref Bigint4dpp a, size_t bit) pure nothrow @safe
+{
+    return a.testBit(bit) ? 1 : 0;
+}
+
+void mpz_setbit(ref Bigint4dpp a, size_t bit) pure nothrow @safe
+{
+    a.setBit(bit);
+}
+
+void mpz_clrbit(ref Bigint4dpp a, size_t bit) pure nothrow @safe
+{
+    a.clrBit(bit);
+}
+
+void mpz_combit(ref Bigint4dpp a, size_t bit) pure nothrow @safe
+{
+    a.combit(bit);
+}
+
+size_t mpz_popcount(const ref Bigint4dpp a) pure nothrow @safe
+{
+    return a.popcount();
+}
+
+size_t mpz_sizeinbase(const ref Bigint4dpp a, int base) pure @safe
+{
+    return a.sizeInBase(base);
+}
+
+void mpz_sqrt(ref Bigint4dpp rop, const ref Bigint4dpp op) pure nothrow @safe
+{
+    rop = op.sqrt();
+}
+
+void mpz_sqrtrem(ref Bigint4dpp rop, ref Bigint4dpp r, const ref Bigint4dpp op) pure nothrow @safe
+{
+    op.sqrtRem(rop, r);
+}
+
+/***************************************************************
+ * BigintX: 1..65536 bit fixed-width integer (Zig-like uN/iN)
+ ***************************************************************/
