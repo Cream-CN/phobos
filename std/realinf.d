@@ -315,4 +315,59 @@ struct RealInf
         return fromString(s, precisionBits);
     }
 
+    // ---- properties -------------------------------------------------
+
+    bool isZero() const pure nothrow @safe
+    {
+        return kind == Kind.finite && mant.isZero();
+    }
+
+    bool isFinite() const pure nothrow @safe
+    {
+        return kind == Kind.finite;
+    }
+
+    bool isInf() const pure nothrow @safe
+    {
+        return kind == Kind.infinity;
+    }
+
+    bool isNaN() const pure nothrow @safe
+    {
+        return kind == Kind.nan;
+    }
+
+    bool isNegative() const pure nothrow @safe
+    {
+        return neg;
+    }
+
+    int sign() const pure nothrow @safe
+    {
+        if (isNaN()) return 0;
+        if (kind == Kind.infinity) return neg ? -1 : 1;
+        if (mant.isZero()) return 0;
+        return neg ? -1 : 1;
+    }
+
+    void setPrecision(size_t newPrec) pure nothrow @safe
+    {
+        if (newPrec < 2)
+            newPrec = 2;
+        if (kind != Kind.finite || mant.isZero())
+        {
+            prec = newPrec;
+            return;
+        }
+        if (newPrec < prec)
+        {
+            auto n = makeNormalized(newPrec, Bigint4dpp.copyOf(mant), exp, neg);
+            this = n;
+        }
+        else
+        {
+            prec = newPrec;
+        }
+    }
+
 }
