@@ -2974,3 +2974,325 @@ private Expr expandImpl(Expr e)
 Expr expand(Expr e) { return expandImpl(e); }
 
 //===----------------------------------------------------------------------===//
+// Univariate polynomial helpers over Q
+//===----------------------------------------------------------------------===//
+
+private struct PolyTerm
+{
+    int deg;
+    Rat coeff;
+}
+
+private struct PolyData
+{
+    PolyTerm[] terms; // ascending degree, no zero coefficients
+}
+
+private void polyTrim(ref PolyData p)
+{
+    PolyTerm[] kept;
+    foreach (t; p.terms)
+        if (!ratIsZero(t.coeff))
+            kept ~= t;
+    p.terms = kept;
+}
+
+private bool polyGet(PolyData p, int deg, out Rat coeff)
+{
+    foreach (t; p.terms)
+    {
+        if (t.deg == deg)
+        {
+            coeff = copyRat(t.coeff);
+            return true;
+        }
+    }
+    coeff = Rat.zero();
+    return false;
+}
+
+private void polySet(ref PolyData p, int deg, Rat coeff)
+{
+    foreach (i, t; p.terms)
+    {
+        if (t.deg == deg)
+        {
+            if (ratIsZero(coeff))
+            {
+                p.terms = p.terms[0 .. i] ~ p.terms[i + 1 .. $];
+            }
+            else
+            {
+                p.terms[i].coeff = copyRat(coeff);
+            }
+            return;
+        }
+    }
+    if (ratIsZero(coeff))
+        return;
+    PolyTerm nt;
+    nt.deg = deg;
+    nt.coeff = copyRat(coeff);
+    size_t pos = 0;
+    while (pos < p.terms.length && p.terms[pos].deg < deg)
+        ++pos;
+    p.terms = p.terms[0 .. pos] ~ [nt] ~ p.terms[pos .. $];
+}
+
+private void polyAddTo(ref PolyData p, int deg, Rat coeff)
+{
+    Rat existing;
+    if (polyGet(p, deg, existing))
+        polySet(p, deg, ratAdd(existing, coeff));
+    else
+        polySet(p, deg, coeff);
+}
+
+private bool polyIsZero(PolyData p) { return p.terms.length == 0; }
+
+private int polyDegree(PolyData p)
+{
+    return p.terms.length == 0 ? -1 : p.terms[$ - 1].deg;
+}
+
+private Rat polyLeading(PolyData p)
+{
+    if (p.terms.length == 0)
+        return Rat.zero();
+    return copyRat(p.terms[$ - 1].coeff);
+}
+
+private Rat polyConstant(PolyData p)
+{
+    Rat r;
+    if (polyGet(p, 0, r))
+        return r;
+    return Rat.zero();
+}
+
+private PolyData polyConst(Rat r)
+{
+    PolyData p;
+    if (!ratIsZero(r))
+        polySet(p, 0, r);
+    return p;
+}
+
+private PolyData polyX()
+{
+    PolyData p;
+    polySet(p, 1, Rat.one());
+    return p;
+}
+
+private PolyData polyAdd(PolyData a, PolyData b)
+{
+    PolyData r;
+    foreach (t; a.terms)
+        polyAddTo(r, t.deg, t.coeff);
+    foreach (t; b.terms)
+        polyAddTo(r, t.deg, t.coeff);
+    polyTrim(r);
+    return r;
+}
+
+private PolyData polyMul(PolyData a, PolyData b)
+{
+    PolyData r;
+    foreach (x; a.terms)
+        foreach (y; b.terms)
+            polyAddTo(r, x.deg + y.deg, ratMul(x.coeff, y.coeff));
+    polyTrim(r);
+    return r;
+}
+
+private PolyData polyScale(PolyData a, Rat s)
+{
+    PolyData r;
+    foreach (t; a.terms)
+        polySet(r, t.deg, ratMul(t.coeff, s));
+    polyTrim(r);
+    return r;
+}
+
+private PolyData polyPow(PolyData base, uint exp)
+{
+    PolyData r = polyConst(Rat.one());
+    while (exp != 0)
+    {
+        if (exp & 1U)
+            r = polyMul(r, base);
+        exp >>= 1U;
+        if (exp != 0)
+            base = polyMul(base, base);
+    }
+    return r;
+}
+
+private bool polyDivMod(PolyData a, PolyData b, out PolyData q, out PolyData r)
+{
+    if (polyIsZero(b))
+        return false;
+    q = PolyData.init;
+    r = PolyData.init;
+    foreach (t; a.terms)
+        polySet(r, t.deg, t.coeff);
+    const int db = polyDegree(b);
+    Rat lb = polyLeading(b);
+    while (!polyIsZero(r) && polyDegree(r) >= db)
+    {
+        const int shift = polyDegree(r) - db;
+        Rat factor = ratDiv(polyLeading(r), lb);
+        Rat existingQ;
+        if (polyGet(q, shift, existingQ))
+            polySet(q, shift, ratAdd(existingQ, factor));
+        else
+            polySet(q, shift, factor);
+        PolyData sub = polyScale(b, factor);
+        foreach (kv; sub.terms)
+        {
+            Rat cur;
+            int d = kv.deg + shift;
+            if (polyGet(r, d, cur))
+            {
+                Rat nv = ratSub(copyRat(cur), kv.coeff);
+                polySet(r, d, nv);
+            }
+            else
+            {
+                Rat negc = ratNeg(kv.coeff);
+                if (!ratIsZero(negc))
+                    polySet(r, d, negc);
+            }
+        }
+        polyTrim(r);
+    }
+    polyTrim(q);
+    return true;
+}
+
+private PolyData polyGcd(PolyData a, PolyData b)
+{
+    while (!polyIsZero(b))
+    {
+        PolyData q, r;
+        polyDivMod(a, b, q, r);
+        a = b;
+        b = r;
+    }
+    if (polyIsZero(a))
+        return a;
+    // Make monic.
+    Rat lead = polyLeading(a);
+    Rat inv = makeRat(Bigint4dpp.copyOf(lead.d), Bigint4dpp.copyOf(lead.n));
+    return polyScale(a, inv);
+}
+
+private Rat polyEval(PolyData p, Rat x)
+{
+    Rat result = Rat.zero();
+    if (p.terms.length == 0)
+        return result;
+    int maxDeg = polyDegree(p);
+    size_t idx = p.terms.length;
+    for (int d = maxDeg; d >= 0; --d)
+    {
+        result = ratMul(result, x);
+        if (idx > 0 && p.terms[idx - 1].deg == d)
+        {
+            result = ratAdd(result, p.terms[idx - 1].coeff);
+            --idx;
+        }
+    }
+    return result;
+}
+
+private bool exprToPoly(Expr e, Expr sym, out PolyData result)
+{
+    switch (e.kind)
+    {
+        case Kind.integer:
+        case Kind.rational:
+        {
+            Rat r;
+            numericRat(e, r);
+            result = polyConst(r);
+            return true;
+        }
+        case Kind.symbol:
+            if (e.name == sym.name)
+            {
+                result = polyX();
+                return true;
+            }
+            return false;
+        case Kind.constant:
+            return false;
+        case Kind.add:
+        {
+            PolyData sum;
+            foreach (a; e.args)
+            {
+                PolyData p;
+                if (!exprToPoly(a, sym, p))
+                    return false;
+                sum = polyAdd(sum, p);
+            }
+            result = sum;
+            return true;
+        }
+        case Kind.mul:
+        {
+            PolyData prod = polyConst(Rat.one());
+            foreach (a; e.args)
+            {
+                PolyData p;
+                if (!exprToPoly(a, sym, p))
+                    return false;
+                prod = polyMul(prod, p);
+            }
+            result = prod;
+            return true;
+        }
+        case Kind.pow:
+        {
+            Bigint4dpp n;
+            if (!asIntegerValue(e.args[1], n) || n.isNegative())
+                return false;
+            if (n.bitLength() > 21)
+                return false;
+            PolyData base;
+            if (!exprToPoly(e.args[0], sym, base))
+                return false;
+            result = polyPow(base, cast(uint) n.toUlong());
+            return true;
+        }
+        case Kind.func:
+            return false;
+        default:
+            return false;
+    }
+    return false;
+}
+
+private Expr polyToExpr(PolyData p, Expr sym)
+{
+    if (polyIsZero(p))
+        return integerNode(0);
+    Expr[] terms;
+    foreach (t; p.terms)
+    {
+        if (ratIsZero(t.coeff))
+            continue;
+        Expr mono;
+        if (t.deg == 0)
+            mono = integerNode(1);
+        else if (t.deg == 1)
+            mono = sym;
+        else
+            mono = powerImpl(sym, integerNode(t.deg));
+        terms ~= buildTerm(t.coeff, mono);
+    }
+    return addImpl(terms);
+}
+
