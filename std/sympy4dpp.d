@@ -6245,3 +6245,49 @@ private string renderSrepr(Expr e)
 }
 
 //===----------------------------------------------------------------------===//
+// Module-level inspection helpers
+//===----------------------------------------------------------------------===//
+
+bool equals(Expr a, Expr b) { return compareExpr(a, b) == 0; }
+bool hasSymbol(Expr e, string name) { return sympyHasSymbol(e, name); }
+bool has(Expr e, Expr needle) { return containsExpr(e, needle); }
+bool isConstant(Expr e) { return sympyIsConstant(e); }
+string[] freeSymbols(Expr e) { return sympyFreeSymbols(e); }
+
+//===----------------------------------------------------------------------===//
+// Integer-literal convenience overloads
+//===----------------------------------------------------------------------===//
+
+Expr sin(long x) { return sin(integerNode(x)); }
+Expr cos(long x) { return cos(integerNode(x)); }
+Expr tan(long x) { return tan(integerNode(x)); }
+Expr cot(long x) { return cot(integerNode(x)); }
+Expr sec(long x) { return sec(integerNode(x)); }
+Expr csc(long x) { return csc(integerNode(x)); }
+Expr asin(long x) { return asin(integerNode(x)); }
+Expr acos(long x) { return acos(integerNode(x)); }
+Expr atan(long x) { return atan(integerNode(x)); }
+Expr sinh(long x) { return sinh(integerNode(x)); }
+Expr cosh(long x) { return cosh(integerNode(x)); }
+Expr tanh(long x) { return tanh(integerNode(x)); }
+Expr asinh(long x) { return asinh(integerNode(x)); }
+Expr acosh(long x) { return acosh(integerNode(x)); }
+Expr atanh(long x) { return atanh(integerNode(x)); }
+Expr exp(long x) { return exp(integerNode(x)); }
+Expr log(long x) { return log(integerNode(x)); }
+Expr ln(long x) { return ln(integerNode(x)); }
+Expr sqrt(long x) { return sqrt(integerNode(x)); }
+Expr cbrt(long x) { return cbrt(integerNode(x)); }
+Expr root(long x, long n) { return root(integerNode(x), n); }
+Expr Abs(long x) { return Abs(integerNode(x)); }
+Expr abs(long x) { return abs(integerNode(x)); }
+Expr Eq(Expr a, long b) { return Eq(a, integerNode(b)); }
+Expr Eq(long a, Expr b) { return Eq(integerNode(a), b); }
+Expr Eq(long a, long b) { return Eq(integerNode(a), integerNode(b)); }
+Expr diff(Expr e, Expr x, int order) { return diffExpr(e, x, cast(uint) order); }
+Expr integrate(Expr e, long x) { return integrateExpr(e, integerNode(x)); }
+Expr subs(Expr e, Expr oldExpr, long replacement) { return subsImpl(e, oldExpr, integerNode(replacement)); }
+Expr subs(Expr e, string symbolName, long replacement) { return subsImpl(e, symbol(symbolName), integerNode(replacement)); }
+Expr[] solve(Expr e, long x) { return solve(e, integerNode(x)); }
+Expr apart(Expr e, Expr x) { return apartImpl(e); }
+Expr apart(Expr e, string symbolName) { return apartImpl(e); }
