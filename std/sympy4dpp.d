@@ -1195,3 +1195,446 @@ private Expr addImpl(Expr[] terms)
     return e;
 }
 
+// Extract the max perfect square factor from a positive integer, limited to
+// small trial factors followed by an integer square root check.
+private void extractSquareFactor(Bigint4dpp value, out Bigint4dpp outRoot, out Bigint4dpp outRem)
+{
+    outRoot = Bigint4dpp(1);
+    outRem = Bigint4dpp(1);
+    Bigint4dpp n = value;
+    if (n.cmpSi(1) <= 0)
+    {
+        outRem = n;
+        return;
+    }
+
+    for (uint p = 2; p <= 10000 && n.cmpSi(1) > 0; ++p)
+    {
+        bool prime = true;
+        for (uint q = 2; q * q <= p; ++q)
+        {
+            if (p % q == 0)
+            {
+                prime = false;
+                break;
+            }
+        }
+        if (!prime)
+            continue;
+        Bigint4dpp bp = Bigint4dpp(cast(long) p);
+        if ((n % bp).cmpSi(0) != 0)
+            continue;
+        uint e = 0;
+        while ((n % bp).cmpSi(0) == 0)
+        {
+            n = n.tdivQ(bp);
+            ++e;
+        }
+        foreach (_; 0 .. e / 2)
+            outRoot = outRoot * bp;
+        foreach (_; 0 .. e % 2)
+            outRem = outRem * bp;
+    }
+
+    Bigint4dpp r;
+    if (n.cmpSi(1) > 0 && exactSqrtBig(n, r))
+    {
+        outRoot = outRoot * r;
+    }
+    else if (n.cmpSi(1) > 0)
+    {
+        outRem = outRem * n;
+    }
+}
+
+private Expr sqrtPositiveRat(Rat base)
+{
+    // sqrt(n/d) = sqrt(n*d)/d.
+    Bigint4dpp rad = absBig(base.n) * base.d;
+    Bigint4dpp outv, rem;
+    extractSquareFactor(rad, outv, rem);
+    Rat coeff = makeRat(outv, Bigint4dpp.copyOf(base.d));
+    if (rem.cmpSi(1) == 0)
+        return rationalNode(Bigint4dpp.copyOf(coeff.n), Bigint4dpp.copyOf(coeff.d));
+    Expr sqrtRem = powRaw(integerNode(rem), rationalNode(Bigint4dpp(1), Bigint4dpp(2)));
+    if (ratIsZero(coeff))
+        return integerNode(0);
+    if (ratIsOne(coeff))
+        return sqrtRem;
+    return buildMul(coeff, [sqrtRem]);
+}
+
+private Expr powerNumericRational(Rat base, Bigint4dpp en, Bigint4dpp ed)
+{
+    if (ed.isZero())
+        throw new SympyException("zero denominator in exponent");
+    if (en.isZero())
+        return integerNode(1);
+    if (ratIsZero(base))
+    {
+        if (en.isNegative())
+            throw new SympyException("division by zero (negative power of zero)");
+        return integerNode(0);
+    }
+    if (ratIsOne(base))
+        return integerNode(1);
+
+    if (ed.cmpSi(1) == 0)
+    {
+        Bigint4dpp ae = en.isNegative() ? -en : en;
+        if (ae.bitLength() > 25)
+            throw new SympyException("integer exponent too large");
+        ulong e = ae.toUlong();
+        Rat r = makeRat(powBig(base.n, e), powBig(base.d, e));
+        if (en.isNegative())
+            r = makeRat(Bigint4dpp.copyOf(r.d), Bigint4dpp.copyOf(r.n));
+        return rationalNode(Bigint4dpp.copyOf(r.n), Bigint4dpp.copyOf(r.d));
+    }
+
+    // Negative radicands: handle square roots via the imaginary unit.
+    if (base.n.isNegative())
+    {
+        if (ed.cmpSi(2) == 0 && (en.toLong() & 1) != 0)
+        {
+            Rat positive = makeRat(-base.n, Bigint4dpp.copyOf(base.d));
+            Expr posRoot = powerNumericRational(positive, en, ed);
+            long mod = bigModSmall(en, 4);
+            if (mod < 0)
+                mod += 4;
+            Expr imag;
+            if (mod == 1)
+                imag = constantNode("I");
+            else if (mod == 3)
+                imag = integerNode(-1);
+            else if (mod == 2)
+                imag = integerNode(-1);
+            else
+                imag = integerNode(1);
+            return buildMul(Rat.one(), [imag, posRoot]);
+        }
+        return powRaw(rationalNode(Bigint4dpp.copyOf(base.n), Bigint4dpp.copyOf(base.d)),
+                      rationalNode(Bigint4dpp.copyOf(en), Bigint4dpp.copyOf(ed)));
+    }
+
+    // First see whether numerator and denominator are exact q-th powers.
+    if (ed.bitLength() <= 24)
+    {
+        ulong q = ed.toUlong();
+        Bigint4dpp rn, rd;
+        if (exactNthRootBig(base.n, q, rn) && exactNthRootBig(base.d, q, rd))
+        {
+            Rat root = makeRat(rn, rd);
+            return powerNumericRational(root, en, Bigint4dpp(1));
+        }
+    }
+
+    if (ed.cmpSi(2) == 0)
+    {
+        // sqrt(n/d) = sqrt(n*d)/d, then pull out square factors.
+        Expr root = sqrtPositiveRat(base);
+        if (en.cmpSi(1) == 0)
+            return root;
+        if (en.cmpSi(-1) == 0)
+            return sqrtPositiveRat(makeRat(Bigint4dpp.copyOf(base.d), Bigint4dpp.copyOf(base.n)));
+        if (en.isNegative())
+        {
+            Bigint4dpp posEn = -en;
+            Expr pos = powerNumericRational(base, posEn, Bigint4dpp.copyOf(ed));
+            return powerImpl(pos, integerNode(-1));
+        }
+        // base**(en/2) = base**(en/2 integer part) * (sqrt(base) if odd).
+        Bigint4dpp two = Bigint4dpp(2);
+        Bigint4dpp half = en.tdivQ(two);
+        Expr rationalPart = powerNumericRational(base, half, Bigint4dpp(1));
+        if (bigModSmall(en, 2) == 0)
+            return rationalPart;
+        return mulImpl([rationalPart, root]);
+    }
+
+    return powRaw(rationalNode(Bigint4dpp.copyOf(base.n), Bigint4dpp.copyOf(base.d)),
+                  rationalNode(Bigint4dpp.copyOf(en), Bigint4dpp.copyOf(ed)));
+}
+
+private bool isImaginaryUnit(Expr e)
+{
+    return e !is null && e.kind == Kind.constant && e.name == "I";
+}
+
+private Expr powerImpl(Expr base, Expr exponent)
+{
+    if (base is null || exponent is null)
+        throw new SympyException("null expression in power");
+    if (isNumberNode(exponent))
+    {
+        Rat er;
+        numericRat(exponent, er);
+        if (ratIsZero(er))
+            return integerNode(1);
+        if (ratIsOne(er))
+            return base;
+
+        bool baseIsNum = isNumberNode(base);
+        if (baseIsNum)
+        {
+            Rat br;
+            numericRat(base, br);
+            return powerNumericRational(br, Bigint4dpp.copyOf(er.n), Bigint4dpp.copyOf(er.d));
+        }
+
+        if (isImaginaryUnit(base) && ratIsInteger(er))
+        {
+            long mod = bigModSmall(er.n, 4);
+            if (mod < 0)
+                mod += 4;
+            if (mod == 0)
+                return integerNode(1);
+            if (mod == 1)
+                return constantNode("I");
+            if (mod == 2)
+                return integerNode(-1);
+            return buildMul(Rat.fromLong(-1), [constantNode("I")]);
+        }
+
+        if (base.kind == Kind.integer)
+        {
+            Rat br = Rat.fromBig(base.num);
+            return powerNumericRational(br, Bigint4dpp.copyOf(er.n), Bigint4dpp.copyOf(er.d));
+        }
+
+        if (ratIsInteger(er))
+        {
+            if (base.kind == Kind.mul)
+            {
+                Expr[] parts;
+                foreach (f; base.args)
+                    parts ~= powerImpl(f, exponent);
+                return mulImpl(parts);
+            }
+            if (base.kind == Kind.pow)
+            {
+                Expr innerBase = base.args[0];
+                Expr innerExp = base.args[1];
+                Expr newExp = mulImpl([innerExp, exponent]);
+                return powerImpl(innerBase, newExp);
+            }
+        }
+    }
+    else
+    {
+        if (isNumberNode(base))
+        {
+            Rat br;
+            numericRat(base, br);
+            if (ratIsOne(br))
+                return integerNode(1);
+            if (ratIsZero(br))
+                return integerNode(0);
+        }
+    }
+
+    return powRaw(base, exponent);
+}
+
+private Expr[] makeArgList(Expr a)
+{
+    Expr[] r;
+    r ~= a;
+    return r;
+}
+
+private Expr functionImpl(string rawName, Expr arg)
+{
+    if (arg is null)
+        throw new SympyException("null function argument");
+
+    string name = rawName;
+    if (name == "ln" || name == "ln_")
+        name = "log";
+    if (name == "sqrt")
+        return powerImpl(arg, rationalNode(Bigint4dpp(1), Bigint4dpp(2)));
+
+    if (isNumberNode(arg))
+    {
+        Rat r;
+        numericRat(arg, r);
+        if (name == "sin" && ratIsZero(r))
+            return integerNode(0);
+        if (name == "tan" && ratIsZero(r))
+            return integerNode(0);
+        if (name == "cos" && ratIsZero(r))
+            return integerNode(1);
+        if (name == "exp" && ratIsZero(r))
+            return integerNode(1);
+        if (name == "log" && ratIsOne(r))
+            return integerNode(0);
+        if (name == "abs")
+        {
+            if (ratSign(r) < 0)
+                return rationalNode(-r.n, Bigint4dpp.copyOf(r.d));
+            return rationalNode(Bigint4dpp.copyOf(r.n), Bigint4dpp.copyOf(r.d));
+        }
+        if (ratSign(r) < 0)
+        {
+            Rat posR = makeRat(-r.n, Bigint4dpp.copyOf(r.d));
+            Expr posArg = rationalNode(Bigint4dpp.copyOf(posR.n), Bigint4dpp.copyOf(posR.d));
+            if (name == "sin" || name == "tan")
+                return buildMul(Rat.fromLong(-1), [functionImpl(name, posArg)]);
+            if (name == "cos" || name == "abs")
+                return functionImpl(name, posArg);
+        }
+    }
+
+    // Even/odd symmetry for symbolic negative arguments: sin(-x) -> -sin(x),
+    // cos(-x) -> cos(x), tan(-x) -> -tan(x).
+    if (name == "sin" || name == "cos" || name == "tan")
+    {
+        SplitTerm argSplit = splitCoeff(arg);
+        if (ratSign(argSplit.coeff) < 0)
+        {
+            Rat posCoeff = ratNeg(argSplit.coeff);
+            Expr posArg = buildTerm(posCoeff, argSplit.rest);
+            Expr folded = functionImpl(name, posArg);
+            if (name == "cos")
+                return folded;
+            return buildMul(Rat.fromLong(-1), [folded]);
+        }
+    }
+
+    if (name == "log" && arg.kind == Kind.constant && arg.name == "E")
+        return integerNode(1);
+    if (name == "exp" && arg.kind == Kind.func && arg.name == "log" &&
+        arg.args.length == 1)
+        return arg.args[0];
+
+    // Exact trigonometric values for rational multiples of pi.
+    if ((name == "sin" || name == "cos" || name == "tan") && arg.kind != Kind.add)
+    {
+        Rat k = Rat.zero();
+        bool isPiMultiple = false;
+        if (arg.kind == Kind.constant && arg.name == "pi")
+        {
+            k = Rat.one();
+            isPiMultiple = true;
+        }
+        else if (arg.kind == Kind.mul)
+        {
+            Rat c = Rat.one();
+            bool onlyPi = false;
+            size_t start = 0;
+            if (arg.args.length > 0 && isNumberNode(arg.args[0]))
+            {
+                numericRat(arg.args[0], c);
+                start = 1;
+            }
+            if (arg.args.length == start + 1 &&
+                arg.args[start].kind == Kind.constant &&
+                arg.args[start].name == "pi")
+            {
+                k = c;
+                onlyPi = true;
+            }
+            isPiMultiple = onlyPi;
+        }
+        if (isPiMultiple)
+        {
+            // Reduce k modulo 2 so that k lies in [0, 2).
+            Rat half = ratDiv(k, Rat.fromLong(2));
+            Bigint4dpp q = half.n.tdivQ(half.d);
+            Rat reduced = ratSub(k, ratMul(Rat.fromLong(2), Rat.fromBig(q)));
+            if (ratSign(reduced) < 0)
+                reduced = ratAdd(reduced, Rat.fromLong(2));
+            Rat two = Rat.fromLong(2);
+            if (ratCmp(reduced, two) >= 0)
+                reduced = ratSub(reduced, two);
+
+            Expr sqrtMul(long num, long den, long rad)
+            {
+                return buildMul(makeRat(Bigint4dpp(num), Bigint4dpp(den)),
+                                [powRaw(integerNode(rad),
+                                        rationalNode(Bigint4dpp(1), Bigint4dpp(2)))]);
+            }
+
+            Expr sinValue(Rat r)
+            {
+                Bigint4dpp p = r.n;
+                Bigint4dpp qd = r.d;
+                Bigint4dpp qd2 = qd * 2;
+                if (p.isZero() || p.cmp(qd) == 0 || p.cmp(qd2) == 0)
+                    return integerNode(0);
+                if (qd.cmpSi(1) == 0)
+                    return integerNode(0);
+                Bigint4dpp p12 = p * 12;
+                if ((p12 % qd).cmpSi(0) != 0)
+                    return null;
+                Bigint4dpp idxBig = p12.tdivQ(qd);
+                if (!idxBig.fitsLong())
+                    return null;
+                long idx = idxBig.toLong() % 24;
+                if (idx < 0)
+                    idx += 24;
+                switch (idx)
+                {
+                    case 0: return integerNode(0);
+                    case 2: return rationalNode(Bigint4dpp(1), Bigint4dpp(2));
+                    case 3: return sqrtMul(1, 2, 2);
+                    case 4: return sqrtMul(1, 2, 3);
+                    case 6: return integerNode(1);
+                    case 8: return sqrtMul(1, 2, 3);
+                    case 9: return sqrtMul(1, 2, 2);
+                    case 10: return rationalNode(Bigint4dpp(1), Bigint4dpp(2));
+                    case 12: return integerNode(0);
+                    case 14: return rationalNode(Bigint4dpp(-1), Bigint4dpp(2));
+                    case 15: return sqrtMul(-1, 2, 2);
+                    case 16: return sqrtMul(-1, 2, 3);
+                    case 18: return integerNode(-1);
+                    case 20: return sqrtMul(-1, 2, 3);
+                    case 21: return sqrtMul(-1, 2, 2);
+                    case 22: return rationalNode(Bigint4dpp(-1), Bigint4dpp(2));
+                    default: return null;
+                }
+            }
+
+            Expr cosValue(Rat r)
+            {
+                return sinValue(ratAdd(r, makeRat(Bigint4dpp(1), Bigint4dpp(2))));
+            }
+
+            if (name == "sin")
+            {
+                Expr v = sinValue(reduced);
+                if (v !is null)
+                    return v;
+            }
+            else if (name == "cos")
+            {
+                Expr v = cosValue(reduced);
+                if (v !is null)
+                    return v;
+            }
+            else if (name == "tan")
+            {
+                Expr s = sinValue(reduced);
+                Expr c = cosValue(reduced);
+                Rat cn;
+                if (s !is null && c !is null && numericRat(c, cn) && ratIsZero(cn))
+                {
+                    // tan(pi/2 + k*pi) is a pole; keep it unevaluated instead
+                    // of throwing during canonical construction (SymPy uses zoo).
+                    auto pole = makeNode(Kind.func);
+                    pole.name = "tan";
+                    pole.args = [arg];
+                    return pole;
+                }
+                if (s !is null && c !is null)
+                    return simplifyImpl(divExpr(s, c));
+            }
+        }
+    }
+
+    auto e = makeNode(Kind.func);
+    e.name = name;
+    e.args = makeArgList(arg);
+    return e;
+}
+
+//===----------------------------------------------------------------------===//
