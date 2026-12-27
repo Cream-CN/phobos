@@ -435,4 +435,84 @@ struct RealInf
         return neg ? -c : c;
     }
 
+    // ---- arithmetic --------------------------------------------------
+
+    RealInf opBinary(string op, T)(auto ref const T o) const pure nothrow @safe
+        if ((op == "+" || op == "-") && is(T : const RealInf))
+    {
+        static if (op == "-")
+        {
+            RealInf no = o.negated();
+            return addCore(no);
+        }
+        else
+            return addCore(o);
+    }
+
+    RealInf opBinary(string op, T)(auto ref const T o) const pure nothrow @safe
+        if ((op == "+" || op == "-") && (is(T == long) || is(T == int) || is(T == ulong) || is(T == uint)))
+    {
+        static if (is(T == ulong) || is(T == uint))
+            RealInf b = fromUlong(cast(ulong) o, prec);
+        else
+            RealInf b = fromLong(cast(long) o, prec);
+        return opBinary!op(b);
+    }
+
+    private RealInf addCore(const ref RealInf o) const pure nothrow @safe
+    {
+        size_t p = prec > o.prec ? prec : o.prec;
+        if (kind == Kind.nan || o.kind == Kind.nan)
+            return nan(p);
+        if (kind == Kind.infinity || o.kind == Kind.infinity)
+        {
+            if (kind == Kind.infinity && o.kind == Kind.infinity)
+            {
+                if (neg != o.neg)
+                    return nan(p);
+                return infinity(neg, p);
+            }
+            if (kind == Kind.infinity)
+                return infinity(neg, p);
+            return infinity(o.neg, p);
+        }
+        if (mant.isZero() && o.mant.isZero())
+            return zero(p);
+        if (mant.isZero())
+        {
+            RealInf r = makeNormalized(p, Bigint4dpp.copyOf(o.mant), o.exp, o.neg);
+            return r;
+        }
+        if (o.mant.isZero())
+            return makeNormalized(p, Bigint4dpp.copyOf(mant), exp, neg);
+
+        // If exponent difference exceeds p+2, the smaller operand is below
+        // 1/4 ulp of the larger one and cannot change nearest-even rounding.
+        if (exp - o.exp > cast(long) p + 2)
+            return makeNormalized(p, Bigint4dpp.copyOf(mant), exp, neg);
+        if (o.exp - exp > cast(long) p + 2)
+            return makeNormalized(p, Bigint4dpp.copyOf(o.mant), o.exp, o.neg);
+
+        long minE = exp < o.exp ? exp : o.exp;
+        Bigint4dpp a = Bigint4dpp.copyOf(mant);
+        Bigint4dpp b = Bigint4dpp.copyOf(o.mant);
+        a.mul2Exp(cast(size_t)(exp - minE));
+        b.mul2Exp(cast(size_t)(o.exp - minE));
+        if (neg == o.neg)
+        {
+            a.add(b);
+            return makeNormalized(p, a, minE, neg);
+        }
+        int c = a.cmp(b);
+        if (c == 0)
+            return zero(p);
+        if (c > 0)
+        {
+            a.sub(b);
+            return makeNormalized(p, a, minE, neg);
+        }
+        b.sub(a);
+        return makeNormalized(p, b, minE, o.neg);
+    }
+
 }
