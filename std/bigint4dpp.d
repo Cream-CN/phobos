@@ -1569,3 +1569,146 @@ public:
         return h;
     }
 }
+/***************************************************************
+ * GMP-style free function interface (mpz_* names)
+ ***************************************************************/
+
+alias mpz_t = Bigint4dpp;
+alias mp_bitcnt_t = size_t;
+
+Bigint4dpp mpz_init() pure nothrow @safe
+{
+    return Bigint4dpp.zero();
+}
+
+void mpz_init(ref Bigint4dpp x) pure nothrow @safe
+{
+    x.clear();
+}
+
+void mpz_init_set(ref Bigint4dpp rop, const ref Bigint4dpp op) pure nothrow @safe
+{
+    rop = op;
+}
+
+void mpz_init_set_ui(ref Bigint4dpp rop, ulong op) pure nothrow @safe
+{
+    rop.setUi(op);
+}
+
+void mpz_init_set_si(ref Bigint4dpp rop, long op) pure nothrow @safe
+{
+    rop.setSi(op);
+}
+
+void mpz_clear(ref Bigint4dpp x) pure nothrow @safe
+{
+    x.clear();
+}
+
+void mpz_set(ref Bigint4dpp rop, const ref Bigint4dpp op) pure nothrow @safe
+{
+    rop = op;
+}
+
+void mpz_set_ui(ref Bigint4dpp rop, ulong op) pure nothrow @safe
+{
+    rop.setUi(op);
+}
+
+void mpz_set_si(ref Bigint4dpp rop, long op) pure nothrow @safe
+{
+    rop.setSi(op);
+}
+
+void mpz_set_str(ref Bigint4dpp rop, const(char)[] s, int base = 10) pure @safe
+{
+    rop.setStr(s, base);
+}
+
+void mpz_swap(ref Bigint4dpp a, ref Bigint4dpp b) pure nothrow @safe
+{
+    a.swap(b);
+}
+
+string mpz_get_str(int base, const ref Bigint4dpp op) pure @safe
+{
+    return op.toString(base);
+}
+
+void mpz_add(ref Bigint4dpp rop, const ref Bigint4dpp a, const ref Bigint4dpp b) pure nothrow @safe
+{
+    rop = a;
+    rop.add(b);
+}
+
+void mpz_sub(ref Bigint4dpp rop, const ref Bigint4dpp a, const ref Bigint4dpp b) pure nothrow @safe
+{
+    rop = a;
+    rop.sub(b);
+}
+
+void mpz_mul(ref Bigint4dpp rop, const ref Bigint4dpp a, const ref Bigint4dpp b) pure nothrow @safe
+{
+    rop = a;
+    rop.mul(b);
+}
+
+void mpz_add_ui(ref Bigint4dpp rop, const ref Bigint4dpp a, ulong b) pure nothrow @safe
+{
+    rop = a;
+    rop.addUi(b);
+}
+
+void mpz_sub_ui(ref Bigint4dpp rop, const ref Bigint4dpp a, ulong b) pure nothrow @safe
+{
+    rop = a;
+    rop.subUi(b);
+}
+
+void mpz_mul_ui(ref Bigint4dpp rop, const ref Bigint4dpp a, ulong b) pure nothrow @safe
+{
+    rop = a;
+    rop.mulUi(b);
+}
+
+void mpz_add_si(ref Bigint4dpp rop, const ref Bigint4dpp a, long b) pure nothrow @safe
+{
+    rop = a;
+    rop.addSi(b);
+}
+
+void mpz_sub_si(ref Bigint4dpp rop, const ref Bigint4dpp a, long b) pure nothrow @safe
+{
+    rop = a;
+    rop.subSi(b);
+}
+
+void mpz_mul_si(ref Bigint4dpp rop, const ref Bigint4dpp a, long b) pure nothrow @safe
+{
+    rop = a;
+    rop.mulSi(b);
+}
+
+void mpz_addmul(ref Bigint4dpp rop, const ref Bigint4dpp a, const ref Bigint4dpp b) pure nothrow @safe
+{
+    rop.addmul(a, b);
+}
+
+void mpz_submul(ref Bigint4dpp rop, const ref Bigint4dpp a, const ref Bigint4dpp b) pure nothrow @safe
+{
+    rop.submul(a, b);
+}
+
+void mpz_neg(ref Bigint4dpp rop, const ref Bigint4dpp op) pure nothrow @safe
+{
+    rop = op;
+    rop.negate();
+}
+
+void mpz_abs(ref Bigint4dpp rop, const ref Bigint4dpp op) pure nothrow @safe
+{
+    rop = op;
+    rop.neg = false;
+}
+
