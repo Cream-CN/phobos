@@ -22,6 +22,7 @@
 #include <unordered_set>
 
 namespace sympy4dpp {
+
 namespace {
 
 //===----------------------------------------------------------------------===//
