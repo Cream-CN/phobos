@@ -237,3 +237,96 @@ private pragma(inline, true) bool isZeroT(T)(T a) pure nothrow @nogc @safe
 // ---------------------------------------------------------------------------
 
 /// Fetch logical (i,j) of op(M), where op is N, T or C (conj transpose).
+private pragma(inline, true) T opGet(T, bool RM)(const(T)* M, int ld, char trans, int i, int j)
+{
+    if (trans == 'N')
+        return M[matIndex(RM, ld, i, j)];
+    T v = M[matIndex(RM, ld, j, i)];
+    static if (isComplexScalar!T)
+    {
+        if (trans == 'C')
+            v = conjT(v);
+    }
+    return v;
+}
+
+/// Fetch logical (i,j) of symmetric matrix A (no conjugation, as in syrk/symm).
+private pragma(inline, true) T symGet(T, bool RM)(const(T)* A, int ld, char uplo, int i, int j)
+{
+    int r = i, c = j;
+    if ((uplo == 'U' && i > j) || (uplo == 'L' && i < j))
+    {
+        r = j;
+        c = i;
+    }
+    return A[matIndex(RM, ld, r, c)];
+}
+
+/// Fetch logical (i,j) of a Hermitian matrix: stored triangle, conjugate mirror,
+/// and diagonal imaginary parts are ignored (treated as zero).
+private pragma(inline, true) T hermGet(T, bool RM)(const(T)* A, int ld, char uplo, int i, int j)
+{
+    if (i == j)
+        return realOnlyT!T(A[matIndex(RM, ld, i, i)]);
+    if ((uplo == 'U' && i < j) || (uplo == 'L' && i > j))
+        return A[matIndex(RM, ld, i, j)];
+    return conjT!T(A[matIndex(RM, ld, j, i)]);
+}
+
+/// Fetch logical (i,j) of triangular op(A), honoring uplo/diag, with implicit zeros
+/// outside the stored triangle and implicit unit diagonal.
+private pragma(inline, true) T triGet(T, bool RM)(const(T)* A, int ld, char uplo, char trans,
+                                                   char diag, int i, int j)
+{
+    int r, c;
+    bool doConj = false;
+    if (trans == 'N')
+    {
+        r = i;
+        c = j;
+    }
+    else
+    {
+        r = j;
+        c = i;
+        static if (isComplexScalar!T)
+            doConj = (trans == 'C');
+    }
+
+    bool inTriangle = (uplo == 'U') ? (r <= c) : (r >= c);
+    if (!inTriangle)
+        return zeroT!T();
+    if (diag == 'U' && r == c)
+        return oneT!T();
+
+    T v = A[matIndex(RM, ld, r, c)];
+    static if (isComplexScalar!T)
+    {
+        if (doConj)
+            v = conjT(v);
+    }
+    return v;
+}
+
+/// Logical op(A) fetch for the rank-k family.  For Hermitian rank-k updates,
+/// non-'N' trans means conjugate transpose (BLAS `cherk`/`zherk`/`her2k`
+/// convention); for symmetric rank-k updates, 'C' on complex is treated as an
+/// ordinary transpose, matching symmetric (non-conjugate) semantics.
+private pragma(inline, true) T rkOpGet(T, bool RM, bool Hermitian)(const(T)* A, int ld,
+                                                                   char trans, int i, int j)
+{
+    if (trans == 'N')
+        return A[matIndex(RM, ld, i, j)];
+    T v = A[matIndex(RM, ld, j, i)];
+    static if (isComplexScalar!T)
+    {
+        if (Hermitian || trans == 'C')
+            v = conjT(v);
+    }
+    return v;
+}
+
+// ---------------------------------------------------------------------------
+// Core kernels (layout-generic)
+// ---------------------------------------------------------------------------
+
