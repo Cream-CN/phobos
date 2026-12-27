@@ -55,4 +55,13 @@ struct Result(T, E = string)
 
     /// Alias for `err`.
     static Result failure(E error) { return err(error); }
+
+    /// True when the result holds a value.
+    @property bool isOk() const { return _isOk; }
+
+    /// True when the result holds an error.
+    @property bool isErr() const { return !_isOk; }
+
+    /// True when the result holds a value.
+    @property bool hasValue() const { return _isOk; }
 }
