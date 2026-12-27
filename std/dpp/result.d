@@ -31,4 +31,13 @@ struct Result(T, E = string)
     private bool _isOk;
     private T _value;
     private E _error;
+
+    /// Create a successful result holding `value`.
+    static Result ok(T value)
+    {
+        Result r;
+        r._isOk = true;
+        r._value = value;
+        return r;
+    }
 }
