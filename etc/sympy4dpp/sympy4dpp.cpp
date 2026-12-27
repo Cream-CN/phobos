@@ -939,3 +939,186 @@ ExprPtr functionImpl(const std::string &rawName, const ExprPtr &arg) {
     return e;
 }
 
+//===----------------------------------------------------------------------===//
+// Public basic constructors
+//===----------------------------------------------------------------------===//
+
+} // namespace
+
+ExprPtr integer(long long value) { return integerNode(BigInt(value)); }
+
+ExprPtr integer(const BigInt &value) { return integerNode(value); }
+
+ExprPtr integer(const std::string &decimal) {
+    const std::string s = decimal;
+    std::size_t pos = 0;
+    while (pos < s.size() && std::isspace(static_cast<unsigned char>(s[pos])))
+        ++pos;
+    if (pos == s.size())
+        throw SympyError("empty integer literal");
+    bool neg = false;
+    if (s[pos] == '+' || s[pos] == '-') {
+        neg = s[pos] == '-';
+        ++pos;
+    }
+    BigInt value = 0;
+    bool any = false;
+    for (; pos < s.size(); ++pos) {
+        if (!std::isdigit(static_cast<unsigned char>(s[pos])))
+            throw SympyError("invalid integer literal: `" + decimal + "`");
+        value *= 10;
+        value += s[pos] - '0';
+        any = true;
+    }
+    if (!any)
+        throw SympyError("invalid integer literal: `" + decimal + "`");
+    return integerNode(neg ? -value : value);
+}
+
+ExprPtr rational(long long numerator, long long denominator) {
+    return rationalNode(BigInt(numerator), BigInt(denominator));
+}
+
+ExprPtr rational(const BigInt &numerator, const BigInt &denominator) {
+    return rationalNode(numerator, denominator);
+}
+
+ExprPtr rational(const std::string &numerator, const std::string &denominator) {
+    BigInt n = integer(numerator)->num;
+    BigInt d = integer(denominator)->num;
+    return rationalNode(n, d);
+}
+
+ExprPtr symbol(const std::string &name) {
+    if (name.empty())
+        throw SympyError("symbol name must not be empty");
+    if (name == "pi" || name == "E" || name == "I")
+        return constantNode(name);
+    return symbolNode(name);
+}
+
+ExprPtr constant(const std::string &name) {
+    if (name != "pi" && name != "E" && name != "I")
+        throw SympyError("unknown constant `" + name + "`");
+    return constantNode(name);
+}
+
+ExprPtr add(const ExprPtr &a, const ExprPtr &b) { return addImpl({a, b}); }
+
+ExprPtr add(const std::vector<ExprPtr> &terms) { return addImpl(terms); }
+
+ExprPtr add(std::initializer_list<ExprPtr> terms) {
+    return addImpl(std::vector<ExprPtr>(terms));
+}
+
+ExprPtr mul(const ExprPtr &a, const ExprPtr &b) { return mulImpl({a, b}); }
+
+ExprPtr mul(const std::vector<ExprPtr> &factors) { return mulImpl(factors); }
+
+ExprPtr mul(std::initializer_list<ExprPtr> factors) {
+    return mulImpl(std::vector<ExprPtr>(factors));
+}
+
+ExprPtr pow(const ExprPtr &base, const ExprPtr &exponent) {
+    return powerImpl(base, exponent);
+}
+
+ExprPtr pow(const ExprPtr &base, long long exponent) {
+    return powerImpl(base, integerNode(BigInt(exponent)));
+}
+
+ExprPtr neg(const ExprPtr &a) {
+    if (a->kind == Kind::Add) {
+        std::vector<ExprPtr> out;
+        for (const auto &t : a->args)
+            out.push_back(neg(t));
+        return addImpl(out);
+    }
+    return buildMul(Rat(-1), {a});
+}
+
+ExprPtr sub(const ExprPtr &a, const ExprPtr &b) { return addImpl({a, neg(b)}); }
+
+ExprPtr div(const ExprPtr &a, const ExprPtr &b) {
+    return mulImpl({a, powerImpl(b, integerNode(-1))});
+}
+
+ExprPtr function(const std::string &name, const ExprPtr &arg) {
+    return functionImpl(name, arg);
+}
+
+//===----------------------------------------------------------------------===//
+// Internal mulImpl (needs powerImpl declared)
+//===----------------------------------------------------------------------===//
+
+namespace {
+
+ExprPtr mulImpl(std::vector<ExprPtr> factors) {
+    std::vector<ExprPtr> flat;
+    for (const auto &f : factors) {
+        if (!f)
+            continue;
+        if (f->kind == Kind::Mul) {
+            for (const auto &a : f->args)
+                flat.push_back(a);
+        } else {
+            flat.push_back(f);
+        }
+    }
+
+    Rat coeff(1);
+    std::map<ExprPtr, ExprPtr, ExprLess> powers;
+    for (const auto &f : flat) {
+        if (isNumberNode(f)) {
+            Rat r;
+            numericRat(f, r);
+            coeff = coeff * r;
+            continue;
+        }
+        ExprPtr base = f;
+        ExprPtr exponent = integerNode(1);
+        if (f->kind == Kind::Pow) {
+            base = f->args[0];
+            exponent = f->args[1];
+        }
+        auto it = powers.find(base);
+        if (it == powers.end())
+            powers.emplace(base, exponent);
+        else
+            it->second = addImpl({it->second, exponent});
+    }
+
+    if (coeff.isZero())
+        return integerNode(0);
+
+    std::vector<ExprPtr> outFactors;
+    for (const auto &kv : powers) {
+        if (isNumberNode(kv.second)) {
+            Rat er;
+            numericRat(kv.second, er);
+            if (er.isZero())
+                continue;
+            if (er.isOne()) {
+                outFactors.push_back(kv.first);
+                continue;
+            }
+        }
+        outFactors.push_back(powerImpl(kv.first, kv.second));
+    }
+    std::sort(outFactors.begin(), outFactors.end(), ExprLess());
+    // SymPy distributes a purely numeric coefficient over a single sum
+    // factor: 2*(x + 1) -> 2*x + 2, while x*(y + 1) stays factored.
+    if (!coeff.isOne() && outFactors.size() == 1 &&
+        outFactors[0]->kind == Kind::Add) {
+        std::vector<ExprPtr> terms;
+        terms.reserve(outFactors[0]->args.size());
+        ExprPtr c = rationalNode(coeff.n, coeff.d);
+        for (const auto &t : outFactors[0]->args)
+            terms.push_back(mulImpl({c, t}));
+        return addImpl(terms);
+    }
+    return buildMul(coeff, outFactors);
+}
+
+} // namespace
+
