@@ -5847,3 +5847,164 @@ Expr binomial(long n, long k) { return binomial(integerNode(n), integerNode(k));
 /// Basic symbolic limit.  Handles removable rational singularities, direct
 /// substitution and sin(u)/u -> 1 as u -> 0.  Unsupported limits stay
 /// unevaluated as `Limit(expr, x, point)`.
+private Expr limitExpr(Expr e, Expr x, Expr point, string direction = "+")
+{
+    Expr simplified = simplifyImpl(e);
+
+    // Direct substitution when it is defined.
+    try
+    {
+        Expr value = simplifyImpl(subsImpl(simplified, x, point));
+        if (!containsExpr(value, x))
+        {
+            // Verify it is a finite numeric/constant value when possible.
+            bool finite = true;
+            if (sympyIsConstant(value))
+            {
+                try
+                    evalToReal(value);
+                catch (Exception)
+                    finite = false;
+            }
+            if (finite)
+                return value;
+        }
+    }
+    catch (Exception)
+    {
+        // Removable singularities are handled below.
+    }
+
+    // Removable rational singularities: cancel common polynomial factors.
+    try
+    {
+        Expr c = cancelImpl(simplifyImpl(expandImpl(e)));
+        Expr value = simplifyImpl(subsImpl(c, x, point));
+        if (!containsExpr(value, x))
+        {
+            if (sympyIsConstant(value))
+            {
+                try
+                {
+                    evalToReal(value);
+                    return value;
+                }
+                catch (Exception)
+                {
+                }
+            }
+            else
+            {
+                return value;
+            }
+        }
+    }
+    catch (Exception)
+    {
+    }
+
+    // sin(u)/u -> 1 when u -> 0.
+    NumDen nd = splitNumDen(simplified);
+    Expr u;
+    if (nd.num.kind == Kind.func && nd.num.name == "sin" && nd.num.args.length == 1)
+    {
+        u = nd.num.args[0];
+        if (compareExpr(nd.den, u) == 0)
+        {
+            try
+            {
+                Expr uv = subsImpl(u, x, point);
+                if (isZeroExpr(simplifyImpl(uv)))
+                    return integerNode(1);
+            }
+            catch (Exception)
+            {
+            }
+        }
+    }
+    // (1 - cos(u))/u^2 -> 1/2.
+    if (nd.num.kind == Kind.add && nd.den.kind == Kind.pow)
+    {
+        // Detect 1 - cos(u) and u^2.
+        Expr cosArg = null;
+        bool isOneMinusCos = false;
+        if (nd.num.args.length == 2)
+        {
+            Expr t0 = nd.num.args[0], t1 = nd.num.args[1];
+            if (isOneExpr(t0) && t1.kind == Kind.mul && t1.args.length == 2 &&
+                isIntegerExpr(t1.args[0]) && t1.args[0].num.cmpSi(-1) == 0 &&
+                t1.args[1].kind == Kind.func && t1.args[1].name == "cos")
+            {
+                cosArg = t1.args[1].args[0];
+                isOneMinusCos = true;
+            }
+            else if (isOneExpr(t1) && t0.kind == Kind.mul && t0.args.length == 2 &&
+                isIntegerExpr(t0.args[0]) && t0.args[0].num.cmpSi(-1) == 0 &&
+                t0.args[1].kind == Kind.func && t0.args[1].name == "cos")
+            {
+                cosArg = t0.args[1].args[0];
+                isOneMinusCos = true;
+            }
+        }
+        if (isOneMinusCos && cosArg !is null &&
+            compareExpr(nd.den.args[0], cosArg) == 0 &&
+            isIntegerExpr(nd.den.args[1]) && nd.den.args[1].num.cmpSi(2) == 0)
+        {
+            try
+            {
+                Expr uv = subsImpl(cosArg, x, point);
+                if (isZeroExpr(simplifyImpl(uv)))
+                    return rationalNode(Bigint4dpp(1), Bigint4dpp(2));
+            }
+            catch (Exception)
+            {
+            }
+        }
+    }
+
+    return func("Limit", [e, x, point]);
+}
+
+Expr limit(Expr e, Expr x, Expr point, string direction = "+") { return limitExpr(e, x, point, direction); }
+Expr limit(Expr e, Expr x, long point, string direction = "+") { return limitExpr(e, x, integerNode(point), direction); }
+
+/// Truncated Taylor series (without a trailing big-O term).
+private Expr seriesExpr(Expr e, Expr x, Expr x0, int n = 6)
+{
+    if (n <= 0)
+        return integerNode(0);
+    if (n > 50)
+        n = 50;
+    Expr sum = integerNode(0);
+    Expr cur = e;
+    Bigint4dpp fact = Bigint4dpp(1);
+    for (int k = 0; k < n; ++k)
+    {
+        Expr value;
+        try
+        {
+            value = simplifyImpl(subsImpl(cur, x, x0));
+        }
+        catch (Exception)
+        {
+            return sum;
+        }
+        Expr dx = subExpr(x, x0);
+        Expr mono = k == 0 ? integerNode(1) : powerImpl(dx, integerNode(k));
+        Expr term = mulImpl([value, mono,
+                             rationalNode(Bigint4dpp(1), Bigint4dpp.copyOf(fact))]);
+        sum = addImpl([sum, term]);
+        cur = diffImpl(cur, x);
+        fact = fact * Bigint4dpp(k + 1);
+    }
+    return simplifyImpl(sum);
+}
+
+private Expr seriesExpr(Expr e, Expr x, long x0, int n = 6)
+{
+    return seriesExpr(e, x, integerNode(x0), n);
+}
+Expr series(Expr e, Expr x, Expr x0, int n = 6) { return seriesExpr(e, x, x0, n); }
+Expr series(Expr e, Expr x, long x0, int n = 6) { return seriesExpr(e, x, x0, n); }
+
+//===----------------------------------------------------------------------===//
