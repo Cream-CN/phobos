@@ -54,7 +54,7 @@ struct RealInf
 
     size_t prec = 256;      /// mantissa precision in bits
     Bigint4dpp mant;        /// non-negative magnitude mantissa
-    long exp = 0;           /// binary exponent: value = sign * mant * 2^exp
+    long binaryExp = 0;           /// binary exponent: value = sign * mant * 2^binaryExp
     bool neg = false;       /// sign bit
     Kind kind = Kind.finite;
 
@@ -67,7 +67,7 @@ struct RealInf
     {
         prec = other.prec;
         mant = Bigint4dpp.copyOf(other.mant);
-        exp = other.exp;
+        binaryExp = other.binaryExp;
         neg = other.neg;
         kind = other.kind;
     }
@@ -86,7 +86,7 @@ struct RealInf
         if (m.isZero())
         {
             r.mant = Bigint4dpp.zero();
-            r.exp = 0;
+            r.binaryExp = 0;
             r.neg = false;
             r.kind = Kind.finite;
             return r;
@@ -108,7 +108,7 @@ struct RealInf
             e += cast(long) shift;
         }
         r.mant = m;
-        r.exp = e;
+        r.binaryExp = e;
         r.neg = negative && !m.isZero();
         r.kind = Kind.finite;
         return r;
@@ -361,7 +361,7 @@ struct RealInf
         }
         if (newPrec < prec)
         {
-            auto n = makeNormalized(newPrec, Bigint4dpp.copyOf(mant), exp, neg);
+            auto n = makeNormalized(newPrec, Bigint4dpp.copyOf(mant), binaryExp, neg);
             this = n;
         }
         else
@@ -392,13 +392,13 @@ struct RealInf
         if (is(T : const RealInf))
     {
         // Preconditions: both finite and non-zero.
-        long topA = cast(long) mant.bitLength() - 1 + exp;
-        long topB = cast(long) o.mant.bitLength() - 1 + o.exp;
+        long topA = cast(long) mant.bitLength() - 1 + binaryExp;
+        long topB = cast(long) o.mant.bitLength() - 1 + o.binaryExp;
         if (topA != topB)
             return topA < topB ? -1 : 1;
-        long minE = exp < o.exp ? exp : o.exp;
-        long da = exp - minE;
-        long db = o.exp - minE;
+        long minE = binaryExp < o.binaryExp ? binaryExp : o.binaryExp;
+        long da = binaryExp - minE;
+        long db = o.binaryExp - minE;
         Bigint4dpp a = Bigint4dpp.copyOf(mant);
         Bigint4dpp b = Bigint4dpp.copyOf(o.mant);
         if (da > 0) a.mul2Exp(cast(size_t) da);
@@ -459,6 +459,16 @@ struct RealInf
         return opBinary!op(b);
     }
 
+    RealInf opBinary(string op, T)(auto ref const T o) const pure nothrow @safe
+        if ((op == "*" || op == "/") && (is(T == long) || is(T == int) || is(T == ulong) || is(T == uint)))
+    {
+        static if (is(T == ulong) || is(T == uint))
+            RealInf b = fromUlong(cast(ulong) o, prec);
+        else
+            RealInf b = fromLong(cast(long) o, prec);
+        return opBinary!op(b);
+    }
+
     private RealInf addCore(const ref RealInf o) const pure nothrow @safe
     {
         size_t p = prec > o.prec ? prec : o.prec;
@@ -480,24 +490,30 @@ struct RealInf
             return zero(p);
         if (mant.isZero())
         {
-            RealInf r = makeNormalized(p, Bigint4dpp.copyOf(o.mant), o.exp, o.neg);
+            RealInf r = makeNormalized(p, Bigint4dpp.copyOf(o.mant), o.binaryExp, o.neg);
             return r;
         }
         if (o.mant.isZero())
-            return makeNormalized(p, Bigint4dpp.copyOf(mant), exp, neg);
+            return makeNormalized(p, Bigint4dpp.copyOf(mant), binaryExp, neg);
 
-        // If exponent difference exceeds p+2, the smaller operand is below
-        // 1/4 ulp of the larger one and cannot change nearest-even rounding.
-        if (exp - o.exp > cast(long) p + 2)
-            return makeNormalized(p, Bigint4dpp.copyOf(mant), exp, neg);
-        if (o.exp - exp > cast(long) p + 2)
-            return makeNormalized(p, Bigint4dpp.copyOf(o.mant), o.exp, o.neg);
+        // Compare the actual leading-bit positions rather than raw exponents:
+        // exact values such as fromLong(1) have a short mantissa and a large
+        // binaryExp, so raw exponent gaps overestimate their precision. When
+        // the leading bits differ by more than p+2, the smaller operand lies
+        // below 1/4 ulp of the larger one and cannot change nearest-even
+        // rounding at precision p.
+        long topA = cast(long) mant.bitLength() - 1 + binaryExp;
+        long topB = cast(long) o.mant.bitLength() - 1 + o.binaryExp;
+        if (topA - topB > cast(long) p + 2)
+            return makeNormalized(p, Bigint4dpp.copyOf(mant), binaryExp, neg);
+        if (topB - topA > cast(long) p + 2)
+            return makeNormalized(p, Bigint4dpp.copyOf(o.mant), o.binaryExp, o.neg);
 
-        long minE = exp < o.exp ? exp : o.exp;
+        long minE = binaryExp < o.binaryExp ? binaryExp : o.binaryExp;
         Bigint4dpp a = Bigint4dpp.copyOf(mant);
         Bigint4dpp b = Bigint4dpp.copyOf(o.mant);
-        a.mul2Exp(cast(size_t)(exp - minE));
-        b.mul2Exp(cast(size_t)(o.exp - minE));
+        a.mul2Exp(cast(size_t)(binaryExp - minE));
+        b.mul2Exp(cast(size_t)(o.binaryExp - minE));
         if (neg == o.neg)
         {
             a.add(b);
@@ -531,7 +547,7 @@ struct RealInf
             return zero(p);
         Bigint4dpp m = Bigint4dpp.copyOf(mant);
         m.mul(o.mant);
-        return makeNormalized(p, m, exp + o.exp, neg != o.neg);
+        return makeNormalized(p, m, binaryExp + o.binaryExp, neg != o.neg);
     }
 
     RealInf opBinary(string op, T)(auto ref const T o) const pure nothrow @safe
@@ -578,7 +594,7 @@ struct RealInf
         }
         if (remNonZero)
             q.addUi(1);
-        return makeNormalized(p, q, exp - o.exp - S, neg != o.neg);
+        return makeNormalized(p, q, binaryExp - o.binaryExp - S, neg != o.neg);
     }
 
     /// Square root rounded to the current precision. Negative values yield NaN.
@@ -600,8 +616,8 @@ struct RealInf
         size_t bl = mant.bitLength();
         size_t S = 2 * target - bl;
         if (S < 2) S = 2;
-        // exp - S must be even for an exact integer exponent.
-        if (((exp - cast(long) S) & 1) != 0)
+        // binaryExp - S must be even for an exact integer exponent.
+        if (((binaryExp - cast(long) S) & 1) != 0)
             S += 1;
         Bigint4dpp shifted = Bigint4dpp.copyOf(mant);
         shifted.mul2Exp(S);
@@ -609,7 +625,7 @@ struct RealInf
         shifted.sqrtRem(q, rem);
         if (!rem.isZero())
             q.addUi(1); // sticky marker
-        return makeNormalized(prec, q, (exp - cast(long) S) / 2, false);
+        return makeNormalized(prec, q, (binaryExp - cast(long) S) / 2, false);
     }
 
     /// Raises this value to an integer power.
@@ -662,13 +678,38 @@ struct RealInf
     }
 
     RealInf opBinaryRight(string op, T)(auto ref const T lhs) const pure nothrow @safe
-        if ((op == "+" || op == "-" || op == "*" || op == "/") && (is(T == long) || is(T == int)))
+        if ((op == "+" || op == "-" || op == "*" || op == "/") && (is(T == long) || is(T == int) || is(T == ulong) || is(T == uint)))
     {
-        RealInf a = fromLong(cast(long) lhs, prec);
+        static if (is(T == ulong) || is(T == uint))
+            RealInf a = fromUlong(cast(ulong) lhs, prec);
+        else
+            RealInf a = fromLong(cast(long) lhs, prec);
         return a.opBinary!op(this);
     }
 
     // ---- formatting --------------------------------------------------
+
+    /// True when |this| >= 10^p; used to pin down the decimal exponent.
+    private bool magnitudeGePow10(long p) const pure nothrow @safe
+    {
+        Bigint4dpp lhs = Bigint4dpp.copyOf(mant);
+        Bigint4dpp rhs;
+        if (p >= 0)
+        {
+            rhs = pow10s(cast(ulong) p);
+        }
+        else
+        {
+            Bigint4dpp p10 = pow10s(cast(ulong)(-p));
+            lhs.mul(p10);
+            rhs = Bigint4dpp(1);
+        }
+        if (binaryExp >= 0)
+            lhs.mul2Exp(cast(size_t) binaryExp);
+        else
+            rhs.mul2Exp(cast(size_t)(-binaryExp));
+        return lhs.cmp(rhs) >= 0;
+    }
 
     private static Bigint4dpp pow10s(ulong k) pure nothrow @safe
     {
@@ -689,15 +730,23 @@ struct RealInf
         if (sigDigits < 1)
             sigDigits = 1;
 
-        // Decimal exponent estimate.
-        long topBit = cast(long) mant.bitLength() - 1 + exp;
+        // Decimal exponent estimate: floor(log10(2^topBit)) is either the
+        // true floor(log10(|x|)) or one below it, because the mantissa lies
+        // in [1, 2). Correct the boundary case exactly (e.g. 15.5 has
+        // topBit 3 and an initial k of 0, but must use k = 1).
+        long topBit = cast(long) mant.bitLength() - 1 + binaryExp;
         double approx = cast(double) topBit * 0.30102999566398119521;
         long k = cast(long) (approx >= 0 ? cast(long) approx : cast(long) approx - 1);
+        const cand = k + 1;
+        if (cand >= -POW10_LIMIT && cand <= POW10_LIMIT &&
+            binaryExp >= -16_000_000 && binaryExp <= 16_000_000 &&
+            magnitudeGePow10(cand))
+            ++k;
 
         long scale = cast(long) sigDigits - 1 - k;
         Bigint4dpp num = Bigint4dpp.copyOf(mant);
         Bigint4dpp den = Bigint4dpp(1);
-        long e2 = exp + scale;
+        long e2 = binaryExp + scale;
         if (scale >= 0)
         {
             if (scale > POW10_LIMIT)
