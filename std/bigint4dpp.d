@@ -133,6 +133,25 @@ private:
         return 0;
     }
 
+    // Strip redundant high zero limbs.  Internal limb arrays can acquire a
+    // zero carry limb (and Karatsuba's (a0+a1) can grow by one limb), so the
+    // length must describe the actual magnitude before doing offset math.
+    static const(uint)[] trimView(const(uint)[] a) pure nothrow @safe
+    {
+        size_t n = a.length;
+        while (n > 0 && a[n - 1] == 0)
+            --n;
+        return n == a.length ? a : a[0 .. n];
+    }
+
+    static uint[] trimOwned(uint[] a) pure nothrow @safe
+    {
+        size_t n = a.length;
+        while (n > 0 && a[n - 1] == 0)
+            --n;
+        return n == a.length ? a : a[0 .. n];
+    }
+
     static uint[] addArr(const(uint)[] a, const(uint)[] b) pure nothrow @safe
     {
         size_t n = a.length > b.length ? a.length : b.length;
@@ -147,7 +166,7 @@ private:
             carry = s >> 32;
         }
         r[n] = cast(uint) carry;
-        return r;
+        return trimOwned(r);
     }
 
     // requires |a| >= |b|
@@ -170,7 +189,7 @@ private:
                 borrow = 1;
             }
         }
-        return r;
+        return trimOwned(r);
     }
 
     private enum size_t KARATSUBA_THRESHOLD = 32;
@@ -201,11 +220,15 @@ private:
                 ++k;
             }
         }
-        return r;
+        return trimOwned(r);
     }
 
     static void addInto(uint[] dst, size_t offset, const(uint)[] src) pure nothrow @safe
     {
+        if (src.length == 0)
+            return;
+        assert(offset <= dst.length && src.length <= dst.length - offset,
+            "mulArr: Karatsuba result exceeds destination");
         ulong carry = 0;
         size_t i = 0;
         for (; i < src.length; ++i)
@@ -225,20 +248,22 @@ private:
 
     static uint[] mulArr(const(uint)[] a, const(uint)[] b) pure nothrow @safe
     {
-        if (a.length == 0 || b.length == 0)
+        const(uint)[] aa = trimView(a);
+        const(uint)[] bb = trimView(b);
+        if (aa.length == 0 || bb.length == 0)
             return null;
-        if (a.length < KARATSUBA_THRESHOLD || b.length < KARATSUBA_THRESHOLD)
-            return mulArrSchoolbook(a, b);
+        if (aa.length < KARATSUBA_THRESHOLD || bb.length < KARATSUBA_THRESHOLD)
+            return mulArrSchoolbook(aa, bb);
 
-        const size_t maxLen = a.length > b.length ? a.length : b.length;
+        const size_t maxLen = aa.length > bb.length ? aa.length : bb.length;
         const size_t m = maxLen / 2;
         if (m == 0)
-            return mulArrSchoolbook(a, b);
+            return mulArrSchoolbook(aa, bb);
 
-        const(uint)[] a0 = a[0 .. (m < a.length ? m : a.length)];
-        const(uint)[] a1 = a.length > m ? a[m .. $] : null;
-        const(uint)[] b0 = b[0 .. (m < b.length ? m : b.length)];
-        const(uint)[] b1 = b.length > m ? b[m .. $] : null;
+        const(uint)[] a0 = aa[0 .. (m < aa.length ? m : aa.length)];
+        const(uint)[] a1 = aa.length > m ? aa[m .. $] : null;
+        const(uint)[] b0 = bb[0 .. (m < bb.length ? m : bb.length)];
+        const(uint)[] b1 = bb.length > m ? bb[m .. $] : null;
 
         auto z0 = mulArr(a0, b0);
         auto z2 = mulArr(a1, b1);
@@ -248,11 +273,11 @@ private:
         z1 = subArr(z1, z0);
         z1 = subArr(z1, z2);
 
-        auto r = new uint[a.length + b.length + 2];
+        auto r = new uint[aa.length + bb.length];
         addInto(r, 0, z0);
         addInto(r, m, z1);
         addInto(r, 2 * m, z2);
-        return r;
+        return trimOwned(r);
     }
 
     void mulSmallAdd(uint m, uint add) pure nothrow @safe
@@ -705,6 +730,45 @@ public:
             throw new BigintException("Bigint4dpp: radix must be 2..62");
         if (d.length == 0)
             return "0";
+
+        // Power-of-two radices: extract digit groups directly from limbs.
+        int bpd = 0;
+        if (radix == 2) bpd = 1;
+        else if (radix == 4) bpd = 2;
+        else if (radix == 8) bpd = 3;
+        else if (radix == 16) bpd = 4;
+        else if (radix == 32) bpd = 5;
+        if (bpd != 0)
+        {
+            size_t totalBits = bitLength();
+            size_t nDigits = (totalBits + cast(size_t)(bpd - 1)) / cast(size_t) bpd;
+            char[] outb = new char[nDigits + (neg ? 1 : 0)];
+            size_t outPos = 0;
+            if (neg)
+                outb[outPos++] = '-';
+            uint mask = (1u << bpd) - 1;
+            for (size_t idx = nDigits; idx-- > 0;)
+            {
+                size_t bitPos = idx * cast(size_t) bpd;
+                size_t li = bitPos >> 5;
+                uint shift = cast(uint)(bitPos & 31);
+                uint v = li < d.length ? (d[li] >> shift) : 0;
+                if (shift + cast(uint) bpd > 32 && li + 1 < d.length)
+                    v |= d[li + 1] << (32 - shift);
+                outb[outPos++] = digitChar((v & mask));
+            }
+            return outb.idup;
+        }
+
+        // General radix: divide by the largest radix^k that fits in uint so
+        // each pass emits a whole chunk of digits instead of a single digit.
+        uint chunkDiv = 1;
+        size_t chunkDigits = 0;
+        while (chunkDiv <= uint.max / cast(uint) radix)
+        {
+            chunkDiv *= cast(uint) radix;
+            ++chunkDigits;
+        }
         auto tmp = d.dup;
         char[] buf;
         while (tmp.length > 0)
@@ -713,12 +777,28 @@ public:
             for (size_t i = tmp.length; i-- > 0;)
             {
                 ulong cur = (rem << 32) | tmp[i];
-                tmp[i] = cast(uint)(cur / radix);
-                rem = cur % radix;
+                tmp[i] = cast(uint)(cur / chunkDiv);
+                rem = cur % chunkDiv;
             }
-            buf ~= digitChar(cast(uint) rem);
             while (tmp.length > 0 && tmp[tmp.length - 1] == 0)
                 --tmp.length;
+            if (tmp.length == 0)
+            {
+                // Most significant chunk: no leading zero digits.
+                do
+                {
+                    buf ~= digitChar(cast(uint)(rem % cast(ulong) radix));
+                    rem /= cast(ulong) radix;
+                } while (rem != 0);
+            }
+            else
+            {
+                foreach (_; 0 .. chunkDigits)
+                {
+                    buf ~= digitChar(cast(uint)(rem % cast(ulong) radix));
+                    rem /= cast(ulong) radix;
+                }
+            }
         }
         if (neg)
             buf ~= '-';
@@ -758,9 +838,28 @@ public:
     bool testBit(size_t bit) const pure nothrow @safe
     {
         size_t li = bit >> 5;
+        if (!neg)
+        {
+            if (li >= d.length)
+                return false;
+            return ((d[li] >> (bit & 31)) & 1) != 0;
+        }
+        // GMP uses infinite two's complement: -m == ~(m - 1).
         if (li >= d.length)
-            return false;
-        return ((d[li] >> (bit & 31)) & 1) != 0;
+            return true;
+        bool borrow = true;
+        foreach (j; 0 .. li)
+        {
+            if (d[j] != 0)
+            {
+                borrow = false;
+                break;
+            }
+        }
+        uint limb = d[li];
+        if (borrow)
+            limb -= 1;
+        return ((limb >> (bit & 31)) & 1) == 0;
     }
 
     private void ensureLimbs(size_t n) pure nothrow @safe
@@ -771,14 +870,30 @@ public:
 
     void setBit(size_t bit) pure nothrow @safe
     {
+        if (neg)
+        {
+            // Setting a bit of a negative value in infinite two's complement.
+            Bigint4dpp mask = Bigint4dpp(1);
+            mask.mul2Exp(bit);
+            bitIor(mask);
+            return;
+        }
         ensureLimbs((bit >> 5) + 1);
         d[bit >> 5] |= (1u << (bit & 31));
-        if (d.length > 0)
-            neg = neg; // sign unchanged
     }
 
     void clrBit(size_t bit) pure nothrow @safe
     {
+        if (neg)
+        {
+            // Clearing a bit of a negative value must clear the two's
+            // complement bit, not the magnitude bit.
+            Bigint4dpp mask = Bigint4dpp(1);
+            mask.mul2Exp(bit);
+            mask.bitCom();
+            bitAnd(mask);
+            return;
+        }
         size_t li = bit >> 5;
         if (li < d.length)
         {
@@ -1158,9 +1273,13 @@ public:
     {
         if (d.length == 0 || bits == 0)
             return;
+        // Remember the sign: tdivQ2Exp can normalize a negative result that
+        // rounds down to zero to positive zero, but floor division still needs
+        // the -1 adjustment for the dropped non-zero bits (e.g. -1 >> 2 == -1).
+        const bool wasNeg = neg;
         bool dropped = hasLowBits(bits);
         tdivQ2Exp(bits);
-        if (neg && dropped)
+        if (wasNeg && dropped)
             subUi(1);
     }
 
