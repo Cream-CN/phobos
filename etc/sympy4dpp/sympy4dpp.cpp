@@ -1973,3 +1973,689 @@ ExprPtr expandImpl(const ExprPtr &e) {
 
 ExprPtr expand(const ExprPtr &e) { return expandImpl(e); }
 
+//===----------------------------------------------------------------------===//
+// Univariate polynomial helpers over Q
+//===----------------------------------------------------------------------===//
+
+namespace {
+
+struct Poly {
+    std::map<int, Rat> c; // ascending degree
+
+    void trim() {
+        for (auto it = c.begin(); it != c.end();) {
+            if (it->second.isZero())
+                it = c.erase(it);
+            else
+                ++it;
+        }
+    }
+    bool isZero() const { return c.empty(); }
+    int degree() const { return c.empty() ? -1 : c.rbegin()->first; }
+    Rat leading() const { return c.empty() ? Rat(0) : c.rbegin()->second; }
+    Rat constant() const {
+        auto it = c.find(0);
+        return it == c.end() ? Rat(0) : it->second;
+    }
+};
+
+Poly polyConst(const Rat &r) {
+    Poly p;
+    if (!r.isZero())
+        p.c[0] = r;
+    return p;
+}
+
+Poly polyX() {
+    Poly p;
+    p.c[1] = Rat(1);
+    return p;
+}
+
+Poly polyAdd(const Poly &a, const Poly &b) {
+    Poly r = a;
+    for (const auto &kv : b.c) {
+        auto it = r.c.find(kv.first);
+        if (it == r.c.end())
+            r.c.emplace(kv.first, kv.second);
+        else
+            it->second = it->second + kv.second;
+    }
+    r.trim();
+    return r;
+}
+
+
+Poly polyMul(const Poly &a, const Poly &b) {
+    Poly r;
+    for (const auto &x : a.c)
+        for (const auto &y : b.c) {
+            Rat v = x.second * y.second;
+            auto it = r.c.find(x.first + y.first);
+            if (it == r.c.end())
+                r.c.emplace(x.first + y.first, v);
+            else
+                it->second = it->second + v;
+        }
+    r.trim();
+    return r;
+}
+
+Poly polyScale(const Poly &a, const Rat &s) {
+    Poly r;
+    for (const auto &kv : a.c)
+        r.c[kv.first] = kv.second * s;
+    r.trim();
+    return r;
+}
+
+Poly polyPow(Poly base, unsigned exp) {
+    Poly r = polyConst(Rat(1));
+    while (exp != 0) {
+        if (exp & 1U)
+            r = polyMul(r, base);
+        exp >>= 1U;
+        if (exp != 0)
+            base = polyMul(base, base);
+    }
+    return r;
+}
+
+bool polyDivMod(const Poly &a, const Poly &b, Poly &q, Poly &r) {
+    if (b.isZero())
+        return false;
+    q = Poly();
+    r = a;
+    const int db = b.degree();
+    const Rat lb = b.leading();
+    while (!r.isZero() && r.degree() >= db) {
+        const int shift = r.degree() - db;
+        Rat factor = r.leading() / lb;
+        q.c[shift] = q.c[shift] + factor;
+        Poly sub = polyScale(b, factor);
+        for (const auto &kv : sub.c) {
+            auto it = r.c.find(kv.first + shift);
+            if (it != r.c.end()) {
+                it->second = it->second - kv.second;
+                if (it->second.isZero())
+                    r.c.erase(it);
+            } else {
+                Rat v = -kv.second;
+                if (!v.isZero())
+                    r.c.emplace(kv.first + shift, v);
+            }
+        }
+        r.trim();
+    }
+    q.trim();
+    return true;
+}
+
+Poly polyGcd(Poly a, Poly b) {
+    while (!b.isZero()) {
+        Poly q, r;
+        polyDivMod(a, b, q, r);
+        a = b;
+        b = r;
+    }
+    if (a.isZero())
+        return a;
+    // Make monic.
+    return polyScale(a, Rat(1) / a.leading());
+}
+
+Rat polyEval(const Poly &p, const Rat &x) {
+    Rat result(0);
+    if (p.c.empty())
+        return result;
+    const int maxDeg = p.degree();
+    for (int d = maxDeg; d >= 0; --d) {
+        result = result * x;
+        auto it = p.c.find(d);
+        if (it != p.c.end())
+            result = result + it->second;
+    }
+    return result;
+}
+
+
+bool exprToPoly(const ExprPtr &e, const ExprPtr &sym, Poly &out) {
+    switch (e->kind) {
+    case Kind::Integer:
+    case Kind::Rational: {
+        Rat r;
+        numericRat(e, r);
+        out = polyConst(r);
+        return true;
+    }
+    case Kind::Symbol:
+        if (e->name == sym->name) {
+            out = polyX();
+            return true;
+        }
+        return false;
+    case Kind::Constant:
+        return false;
+    case Kind::Add: {
+        Poly sum;
+        for (const auto &a : e->args) {
+            Poly p;
+            if (!exprToPoly(a, sym, p))
+                return false;
+            sum = polyAdd(sum, p);
+        }
+        out = sum;
+        return true;
+    }
+    case Kind::Mul: {
+        Poly prod = polyConst(Rat(1));
+        for (const auto &a : e->args) {
+            Poly p;
+            if (!exprToPoly(a, sym, p))
+                return false;
+            prod = polyMul(prod, p);
+        }
+        out = prod;
+        return true;
+    }
+    case Kind::Pow: {
+        BigInt n;
+        if (!asIntegerValue(e->args[1], n) || n < 0)
+            return false;
+        if (boost::multiprecision::msb(n) > 20)
+            return false;
+        Poly base;
+        if (!exprToPoly(e->args[0], sym, base))
+            return false;
+        out = polyPow(base, n.convert_to<unsigned>());
+        return true;
+    }
+    case Kind::Function:
+        return false;
+    }
+    return false;
+}
+
+ExprPtr polyToExpr(const Poly &p, const ExprPtr &sym) {
+    if (p.isZero())
+        return integerNode(0);
+    std::vector<ExprPtr> terms;
+    for (const auto &kv : p.c) {
+        if (kv.second.isZero())
+            continue;
+        ExprPtr mono;
+        if (kv.first == 0)
+            mono = integerNode(1);
+        else if (kv.first == 1)
+            mono = sym;
+        else
+            mono = powerImpl(sym, integerNode(kv.first));
+        terms.push_back(buildTerm(kv.second, mono));
+    }
+    return addImpl(terms);
+}
+
+void integerContent(const Poly &p, Rat &content, Poly &primitive) {
+    BigInt lcm = 1;
+    for (const auto &kv : p.c)
+        lcm = lcmBig(lcm, kv.second.d);
+    BigInt g = 0;
+    for (const auto &kv : p.c) {
+        BigInt v = absBig(kv.second.n * (lcm / kv.second.d));
+        g = gcdBig(g, v);
+    }
+    if (g == 0) {
+        content = Rat(0);
+        primitive = Poly();
+        return;
+    }
+    content = Rat(g, lcm);
+    primitive = polyScale(p, Rat(1) / content);
+}
+
+std::vector<BigInt> divisorsOf(BigInt n, std::size_t cap = 512) {
+    n = absBig(n);
+    std::vector<BigInt> result;
+    if (n == 0)
+        return result;
+    std::vector<std::pair<BigInt, unsigned>> factors;
+    BigInt rem = n;
+    for (unsigned p = 2; p <= 100000 && rem > 1; ++p) {
+        bool prime = true;
+        for (unsigned q = 2; q * q <= p; ++q) {
+            if (p % q == 0) {
+                prime = false;
+                break;
+            }
+        }
+        if (!prime)
+            continue;
+        if (rem % p != 0)
+            continue;
+        unsigned e = 0;
+        while (rem % p == 0) {
+            rem /= p;
+            ++e;
+        }
+        factors.push_back({BigInt(p), e});
+    }
+    if (rem > 1)
+        factors.push_back({rem, 1});
+
+    result.push_back(1);
+    for (const auto &f : factors) {
+        const std::size_t baseCount = result.size();
+        BigInt power = 1;
+        for (unsigned e = 1; e <= f.second; ++e) {
+            power *= f.first;
+            for (std::size_t i = 0; i < baseCount; ++i) {
+                if (result.size() >= cap)
+                    break;
+                result.push_back(result[i] * power);
+            }
+            if (result.size() >= cap)
+                break;
+        }
+        if (result.size() >= cap)
+            break;
+    }
+    std::sort(result.begin(), result.end());
+    result.erase(std::unique(result.begin(), result.end()), result.end());
+    return result;
+}
+
+struct FactorResult {
+    Rat content;
+    std::map<Rat, int> linearRoots; // root -> multiplicity
+    Poly remaining;
+};
+
+Poly primitiveLinearForRoot(const Rat &root) {
+    // Primitive integer factor q*x - p for root p/q.
+    Poly l;
+    l.c[1] = Rat(root.d);
+    l.c[0] = Rat(-root.n);
+    return l;
+}
+
+FactorResult factorPoly(const Poly &input) {
+    FactorResult result;
+    result.remaining = input;
+    result.content = Rat(1);
+    if (input.isZero())
+        return result;
+
+    Poly primitive;
+    Rat content;
+    integerContent(input, content, primitive);
+    result.content = content;
+
+    Poly p = primitive;
+    // Strip zero roots (factor x).
+    while (!p.isZero() && p.c.find(0) != p.c.end()) {
+        Poly l = primitiveLinearForRoot(Rat(0));
+        Poly q, r;
+        polyDivMod(p, l, q, r);
+        if (!r.isZero())
+            break;
+        result.linearRoots[Rat(0)] += 1;
+        p = q;
+    }
+
+    if (p.degree() >= 1) {
+        Rat lead = p.leading();
+        Rat constant = p.constant();
+        std::vector<BigInt> numDiv = divisorsOf(constant.n);
+        std::vector<BigInt> denDiv = divisorsOf(lead.n);
+        std::set<std::string> seen;
+        std::vector<Rat> candidates;
+        for (const auto &num : numDiv) {
+            for (const auto &den : denDiv) {
+                if (den == 0)
+                    continue;
+                for (int sign : {-1, 1}) {
+                    Rat c(sign < 0 ? -num : num, den);
+                    std::string key = c.n.str() + "/" + c.d.str();
+                    if (seen.insert(key).second)
+                        candidates.push_back(c);
+                }
+            }
+        }
+        std::sort(candidates.begin(), candidates.end(),
+                  [](const Rat &a, const Rat &b) { return compareRat(a, b) < 0; });
+
+        for (const auto &cand : candidates) {
+            while (p.degree() >= 1 && polyEval(p, cand).isZero()) {
+                Poly l = primitiveLinearForRoot(cand);
+                Poly q, r;
+                polyDivMod(p, l, q, r);
+                if (!r.isZero())
+                    break;
+                result.linearRoots[cand] += 1;
+                p = q;
+            }
+        }
+
+        if (p.degree() == 2) {
+            Rat a = p.c[2];
+            Rat b = p.c.count(1) ? p.c[1] : Rat(0);
+            Rat c = p.c.count(0) ? p.c[0] : Rat(0);
+            Rat disc = b * b - Rat(4) * a * c;
+            if (disc.sign() >= 0) {
+                BigInt rn, rd;
+                if (exactSqrtBig(disc.n, rn) && exactSqrtBig(disc.d, rd)) {
+                    Rat sq(rn, rd);
+                    Rat r1 = (-b - sq) / (Rat(2) * a);
+                    Rat r2 = (-b + sq) / (Rat(2) * a);
+                    for (const Rat &root : {r1, r2}) {
+                        while (p.degree() >= 1 && polyEval(p, root).isZero()) {
+                            Poly l = primitiveLinearForRoot(root);
+                            Poly q, r;
+                            polyDivMod(p, l, q, r);
+                            if (!r.isZero())
+                                break;
+                            result.linearRoots[root] += 1;
+                            p = q;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    result.remaining = p;
+    return result;
+}
+
+} // namespace
+
+namespace {
+
+ExprPtr factorUnivariate(const Poly &p, const ExprPtr &sym) {
+    FactorResult fr = factorPoly(p);
+    std::vector<ExprPtr> factors;
+    if (!fr.content.isOne() && !fr.content.isZero())
+        factors.push_back(rationalNode(fr.content.n, fr.content.d));
+
+    for (const auto &kv : fr.linearRoots) {
+        // Primitive integer linear factor q*x - p for root p/q.
+        ExprPtr qx = mulImpl({integerNode(kv.first.d), sym});
+        ExprPtr linear = addImpl({qx, integerNode(-kv.first.n)});
+        if (kv.second == 1)
+            factors.push_back(linear);
+        else
+            factors.push_back(powerImpl(linear, integerNode(kv.second)));
+    }
+
+    if (!fr.remaining.isZero() && fr.remaining.degree() >= 0) {
+        ExprPtr rem = polyToExpr(fr.remaining, sym);
+        if (fr.remaining.degree() == 0) {
+            Rat c = fr.remaining.constant();
+            if (!c.isOne()) {
+                // Merge the constant into the content by appending as factor.
+                factors.push_back(rationalNode(c.n, c.d));
+            }
+        } else {
+            factors.push_back(rem);
+        }
+    }
+
+    if (factors.empty())
+        return integerNode(0);
+    if (factors.size() == 1)
+        return factors.front();
+    // Keep factorized form (e.g. 2*(x + 1)) without re-distributing the
+    // numeric content over a single linear factor.
+    std::sort(factors.begin(), factors.end(), ExprLess());
+    return mulRaw(factors);
+}
+
+bool asPerfectSquare(const ExprPtr &term, ExprPtr &root) {
+    SplitTerm s = splitCoeff(term);
+    if (s.coeff.sign() < 0)
+        return false;
+    BigInt rn, rd;
+    if (!exactSqrtBig(s.coeff.n, rn) || !exactSqrtBig(s.coeff.d, rd))
+        return false;
+    Rat coeffRoot(rn, rd);
+
+    std::vector<ExprPtr> rootFactors;
+    if (s.body) {
+        std::vector<ExprPtr> factors;
+        if (s.body->kind == Kind::Mul)
+            factors = s.body->args;
+        else
+            factors.push_back(s.body);
+        for (const auto &f : factors) {
+            if (isNumberNode(f)) {
+                // Shouldn't normally appear in body, but handle rational squares.
+                Rat fr;
+                numericRat(f, fr);
+                if (fr.sign() < 0)
+                    return false;
+                BigInt a, b;
+                if (!exactSqrtBig(fr.n, a) || !exactSqrtBig(fr.d, b))
+                    return false;
+                coeffRoot = coeffRoot * Rat(a, b);
+                continue;
+            }
+            if (f->kind == Kind::Pow) {
+                BigInt exp;
+                if (!asIntegerValue(f->args[1], exp) || exp <= 0 ||
+                    (exp & 1) != 0)
+                    return false;
+                rootFactors.push_back(
+                    powerImpl(f->args[0], integerNode(exp / 2)));
+            } else {
+                return false;
+            }
+        }
+    }
+
+    if (coeffRoot.isZero()) {
+        root = integerNode(0);
+        return true;
+    }
+    std::vector<ExprPtr> all = rootFactors;
+    root = buildMul(coeffRoot, all);
+    return true;
+}
+
+ExprPtr factorCommonAdd(const ExprPtr &e) {
+    // Extract common numeric content and common monomial factors across terms.
+    std::vector<SplitTerm> terms;
+    for (const auto &t : e->args)
+        terms.push_back(splitCoeff(t));
+    if (terms.empty())
+        return e;
+
+    // Numeric content gcd.
+    BigInt lcmDen = 1;
+    for (const auto &t : terms)
+        lcmDen = lcmBig(lcmDen, t.coeff.d);
+    BigInt numGcd = 0;
+    for (const auto &t : terms) {
+        BigInt v = absBig(t.coeff.n * (lcmDen / t.coeff.d));
+        numGcd = gcdBig(numGcd, v);
+    }
+    Rat content(numGcd, lcmDen);
+    if (content.isZero())
+        return e;
+
+    // Common factors (only integer positive powers).
+    std::map<ExprPtr, int, ExprLess> common;
+    bool first = true;
+    for (const auto &t : terms) {
+        if (!t.body) {
+            common.clear();
+            first = false;
+            break;
+        }
+        std::map<ExprPtr, int, ExprLess> local;
+        std::vector<ExprPtr> factors = t.body->kind == Kind::Mul
+                                           ? t.body->args
+                                           : std::vector<ExprPtr>{t.body};
+        for (const auto &f : factors) {
+            if (f->kind == Kind::Pow) {
+                BigInt n;
+                if (asIntegerValue(f->args[1], n) && n > 0) {
+                    int ni = n.convert_to<int>();
+                    local[f->args[0]] += ni;
+                } else {
+                    local[f] += 1;
+                }
+            } else {
+                local[f] += 1;
+            }
+        }
+        if (first) {
+            common = local;
+            first = false;
+        } else {
+            for (auto it = common.begin(); it != common.end();) {
+                auto jt = local.find(it->first);
+                if (jt == local.end()) {
+                    it = common.erase(it);
+                } else {
+                    it->second = std::min(it->second, jt->second);
+                    ++it;
+                }
+            }
+        }
+    }
+
+    if (content.isOne() && common.empty())
+        return e;
+
+    std::vector<ExprPtr> commonFactors;
+    for (const auto &kv : common) {
+        if (kv.second <= 0)
+            continue;
+        if (kv.second == 1)
+            commonFactors.push_back(kv.first);
+        else
+            commonFactors.push_back(powerImpl(kv.first, integerNode(kv.second)));
+    }
+
+    // Divide each term by the extracted common factor.
+    std::vector<ExprPtr> residualTerms;
+    for (const auto &t : terms) {
+        Rat c = t.coeff / content;
+        if (!t.body) {
+            residualTerms.push_back(rationalNode(c.n, c.d));
+            continue;
+        }
+        std::vector<ExprPtr> factors = t.body->kind == Kind::Mul
+                                           ? t.body->args
+                                           : std::vector<ExprPtr>{t.body};
+        std::vector<ExprPtr> remaining;
+        for (const auto &f : factors) {
+            ExprPtr base = f;
+            int exp = 1;
+            if (f->kind == Kind::Pow) {
+                BigInt n;
+                if (asIntegerValue(f->args[1], n) && n > 0) {
+                    base = f->args[0];
+                    exp = n.convert_to<int>();
+                }
+            }
+            auto it = common.find(base);
+            int take = (it == common.end()) ? 0 : it->second;
+            int left = exp - take;
+            if (left > 0) {
+                if (left == 1)
+                    remaining.push_back(base);
+                else
+                    remaining.push_back(powerImpl(base, integerNode(left)));
+            }
+        }
+        residualTerms.push_back(buildTerm(c, mulImpl(remaining)));
+    }
+    ExprPtr residual = addImpl(residualTerms);
+    std::vector<ExprPtr> factors = commonFactors;
+    factors.push_back(factorImpl(residual));
+    if (!content.isOne())
+        factors.push_back(rationalNode(content.n, content.d));
+    return mulImpl(factors);
+}
+
+ExprPtr factorImpl(const ExprPtr &e) {
+    if (!e)
+        return e;
+    switch (e->kind) {
+    case Kind::Integer:
+    case Kind::Rational:
+    case Kind::Symbol:
+    case Kind::Constant:
+        return e;
+    case Kind::Pow: {
+        if (e->args.size() == 2) {
+            BigInt n;
+            if (asIntegerValue(e->args[1], n) && n > 0) {
+                ExprPtr fb = factorImpl(e->args[0]);
+                if (!equals(fb, e->args[0]))
+                    return powerImpl(fb, e->args[1]);
+            }
+        }
+        return e;
+    }
+    case Kind::Mul: {
+        std::vector<ExprPtr> fs;
+        bool changed = false;
+        for (const auto &f : e->args) {
+            ExprPtr ff = factorImpl(f);
+            if (!equals(ff, f))
+                changed = true;
+            fs.push_back(ff);
+        }
+        return changed ? mulImpl(fs) : e;
+    }
+    case Kind::Add: {
+        ExprPtr commonFactored = factorCommonAdd(e);
+        if (!equals(commonFactored, e))
+            return commonFactored;
+
+        // Difference of squares: A^2 - B^2.
+        if (e->args.size() == 2) {
+            SplitTerm a = splitCoeff(e->args[0]);
+            SplitTerm b = splitCoeff(e->args[1]);
+            ExprPtr posTerm, negTerm;
+            if (a.coeff.sign() > 0 && b.coeff.sign() < 0) {
+                posTerm = e->args[0];
+                negTerm = buildTerm(-b.coeff, b.body);
+            } else if (b.coeff.sign() > 0 && a.coeff.sign() < 0) {
+                posTerm = e->args[1];
+                negTerm = buildTerm(-a.coeff, a.body);
+            }
+            ExprPtr A, B;
+            if (posTerm && asPerfectSquare(posTerm, A) &&
+                asPerfectSquare(negTerm, B)) {
+                return mulImpl({addImpl({A, neg(B)}), addImpl({A, B})});
+            }
+        }
+
+        // Univariate polynomial factorization over Q.
+        std::vector<std::string> syms = freeSymbols(e);
+        if (syms.size() == 1) {
+            ExprPtr x = symbolNode(syms[0]);
+            Poly p;
+            if (exprToPoly(e, x, p) && p.degree() >= 1) {
+                ExprPtr factored = factorUnivariate(p, x);
+                if (!equals(factored, e))
+                    return factored;
+            }
+        }
+        return e;
+    }
+    case Kind::Function:
+        return e;
+    }
+    return e;
+}
+
+ExprPtr factorImplWrapper(const ExprPtr &e) { return factorImpl(e); }
+
+} // namespace
+
+ExprPtr factor(const ExprPtr &e) { return factorImplWrapper(e); }
+
