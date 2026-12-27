@@ -370,4 +370,69 @@ struct RealInf
         }
     }
 
+    RealInf absOp() const pure nothrow @safe
+    {
+        RealInf r = this;
+        if (!r.isNaN())
+            r.neg = false;
+        return r;
+    }
+
+    RealInf negated() const pure nothrow @safe
+    {
+        RealInf r = this;
+        if (!r.isNaN())
+            r.neg = !r.neg;
+        return r;
+    }
+
+    // ---- comparison --------------------------------------------------
+
+    int cmpAbs(T)(auto ref const T o) const pure nothrow @safe
+        if (is(T : const RealInf))
+    {
+        // Preconditions: both finite and non-zero.
+        long topA = cast(long) mant.bitLength() - 1 + exp;
+        long topB = cast(long) o.mant.bitLength() - 1 + o.exp;
+        if (topA != topB)
+            return topA < topB ? -1 : 1;
+        long minE = exp < o.exp ? exp : o.exp;
+        long da = exp - minE;
+        long db = o.exp - minE;
+        Bigint4dpp a = Bigint4dpp.copyOf(mant);
+        Bigint4dpp b = Bigint4dpp.copyOf(o.mant);
+        if (da > 0) a.mul2Exp(cast(size_t) da);
+        if (db > 0) b.mul2Exp(cast(size_t) db);
+        return a.cmp(b);
+    }
+
+    int cmp(T)(auto ref const T o) const pure nothrow @safe
+        if (is(T : const RealInf))
+    {
+        if (kind == Kind.nan)
+            return o.kind == Kind.nan ? 0 : 1;
+        if (o.kind == Kind.nan)
+            return -1;
+        if (kind == Kind.infinity || o.kind == Kind.infinity)
+        {
+            if (kind == Kind.infinity && o.kind == Kind.infinity)
+            {
+                if (neg == o.neg) return 0;
+                return neg ? -1 : 1;
+            }
+            if (kind == Kind.infinity)
+                return neg ? -1 : 1;
+            return o.neg ? 1 : -1;
+        }
+        bool az = mant.isZero();
+        bool bz = o.mant.isZero();
+        if (az && bz) return 0;
+        if (az) return o.neg ? 1 : -1;
+        if (bz) return neg ? -1 : 1;
+        if (neg != o.neg)
+            return neg ? -1 : 1;
+        int c = cmpAbs(o);
+        return neg ? -c : c;
+    }
+
 }
