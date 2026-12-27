@@ -2508,3 +2508,204 @@ private string str(Expr e)
 }
 
 //===----------------------------------------------------------------------===//
+// Parser
+//===----------------------------------------------------------------------===//
+
+private enum TokType
+{
+    number,
+    ident,
+    plus,
+    minus,
+    star,
+    slash,
+    pow,
+    lparen,
+    rparen,
+    comma,
+    end,
+}
+
+private struct Token
+{
+    TokType type;
+    string text;
+    size_t pos;
+}
+
+private Token[] tokenize(string text)
+{
+    Token[] toks;
+    size_t i = 0;
+    while (i < text.length)
+    {
+        char c = text[i];
+        if (isAsciiSpace(c))
+        {
+            ++i;
+            continue;
+        }
+        if (isAsciiDigit(c) || (c == '.' && i + 1 < text.length && isAsciiDigit(text[i + 1])))
+        {
+            size_t start = i;
+            while (i < text.length && isAsciiDigit(text[i]))
+                ++i;
+            if (i < text.length && text[i] == '.')
+            {
+                ++i;
+                while (i < text.length && isAsciiDigit(text[i]))
+                    ++i;
+            }
+            Token t;
+            t.type = TokType.number;
+            t.text = text[start .. i];
+            t.pos = start;
+            toks ~= t;
+            continue;
+        }
+        if (isAsciiAlpha(c) || c == '_')
+        {
+            size_t start = i;
+            ++i;
+            while (i < text.length && (isAsciiAlnum(text[i]) || text[i] == '_'))
+                ++i;
+            Token t;
+            t.type = TokType.ident;
+            t.text = text[start .. i];
+            t.pos = start;
+            toks ~= t;
+            continue;
+        }
+        if (c == '*')
+        {
+            if (i + 1 < text.length && text[i + 1] == '*')
+            {
+                Token t;
+                t.type = TokType.pow;
+                t.text = "**";
+                t.pos = i;
+                toks ~= t;
+                i += 2;
+            }
+            else
+            {
+                Token t;
+                t.type = TokType.star;
+                t.text = "*";
+                t.pos = i;
+                toks ~= t;
+                ++i;
+            }
+            continue;
+        }
+        if (c == '^')
+        {
+            Token t;
+            t.type = TokType.pow;
+            t.text = "^";
+            t.pos = i;
+            toks ~= t;
+            ++i;
+            continue;
+        }
+        if (c == '+')
+        {
+            Token t;
+            t.type = TokType.plus;
+            t.text = "+";
+            t.pos = i;
+            toks ~= t;
+            ++i;
+            continue;
+        }
+        if (c == '-')
+        {
+            Token t;
+            t.type = TokType.minus;
+            t.text = "-";
+            t.pos = i;
+            toks ~= t;
+            ++i;
+            continue;
+        }
+        if (c == '/')
+        {
+            Token t;
+            t.type = TokType.slash;
+            t.text = "/";
+            t.pos = i;
+            toks ~= t;
+            ++i;
+            continue;
+        }
+        if (c == '(')
+        {
+            Token t;
+            t.type = TokType.lparen;
+            t.text = "(";
+            t.pos = i;
+            toks ~= t;
+            ++i;
+            continue;
+        }
+        if (c == ')')
+        {
+            Token t;
+            t.type = TokType.rparen;
+            t.text = ")";
+            t.pos = i;
+            toks ~= t;
+            ++i;
+            continue;
+        }
+        if (c == ',')
+        {
+            Token t;
+            t.type = TokType.comma;
+            t.text = ",";
+            t.pos = i;
+            toks ~= t;
+            ++i;
+            continue;
+        }
+        throw new SympyException("unexpected character `" ~ cast(char) c ~ "` at position " ~ longToString(cast(long) i));
+    }
+    Token endTok;
+    endTok.type = TokType.end;
+    endTok.text = "";
+    endTok.pos = text.length;
+    toks ~= endTok;
+    return toks;
+}
+
+private Expr parseDecimalLiteral(string text, size_t pos)
+{
+    ptrdiff_t dotIndex = findChar(text, '.');
+    if (dotIndex < 0)
+        return integer(text);
+    size_t dot = cast(size_t) dotIndex;
+    string whole = text[0 .. dot];
+    string frac = text[dot + 1 .. $];
+    if (whole.length == 0)
+        whole = "0";
+    if (frac.length == 0)
+        return integer(whole);
+    Bigint4dpp n = Bigint4dpp.zero();
+    Bigint4dpp ten = Bigint4dpp(10);
+    foreach (c; whole)
+    {
+        if (!isAsciiDigit(c))
+            throw new SympyException("invalid number at position " ~ longToString(cast(long) pos));
+        n = n * ten + Bigint4dpp(c - '0');
+    }
+    Bigint4dpp scale = Bigint4dpp(1);
+    foreach (c; frac)
+    {
+        if (!isAsciiDigit(c))
+            throw new SympyException("invalid number at position " ~ longToString(cast(long) pos));
+        n = n * ten + Bigint4dpp(c - '0');
+        scale = scale * ten;
+    }
+    return rationalNode(n, scale);
+}
+
