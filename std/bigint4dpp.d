@@ -2057,4 +2057,99 @@ public:
     }
 
     /// Raw unsigned bit pattern as an arbitrary precision integer.
+    Bigint4dpp toUnsignedBigint() const pure nothrow @safe
+    {
+        return Bigint4dpp.copyOf(value);
+    }
+
+    /// Mathematical value as an arbitrary precision integer (signed if Signed).
+    Bigint4dpp toBigint4dpp() const pure nothrow @safe
+    {
+        return interpretation();
+    }
+
+    /// True if the represented behavior (unsigned or signed) is negative.
+    bool isNegative() const pure nothrow @safe
+    {
+        static if (Signed)
+            return !value.isZero() && value.testBit(Bits - 1);
+        else
+            return false;
+    }
+
+    bool isZero() const pure nothrow @safe
+    {
+        return value.isZero();
+    }
+
+    size_t bitLength() const pure nothrow @safe
+    {
+        return value.bitLength();
+    }
+
+    bool testBit(size_t bit) const pure nothrow @safe
+    {
+        if (bit >= Bits)
+            return false;
+        return value.testBit(bit);
+    }
+
+    void setBit(size_t bit) pure nothrow @safe
+    {
+        if (bit < Bits)
+        {
+            value.setBit(bit);
+            wrap();
+        }
+    }
+
+    void clrBit(size_t bit) pure nothrow @safe
+    {
+        if (bit < Bits)
+            value.clrBit(bit);
+    }
+
+    string toString(int radix = 10) const pure @safe
+    {
+        static if (Signed)
+            return toBigint4dpp().toString(radix);
+        else
+            return value.toString(radix);
+    }
+
+    string toDecimal() const pure @safe
+    {
+        return toBigint4dpp().toString(10);
+    }
+
+    BigintX opUnary(string op)() const pure nothrow @safe
+    {
+        static if (op == "-")
+        {
+            Bigint4dpp t = Bigint4dpp.zero();
+            t.sub(value);
+            BigintX r;
+            r.value = t;
+            r.wrap();
+            return r;
+        }
+        else static if (op == "+")
+            return this;
+        else static if (op == "~")
+        {
+            Bigint4dpp mask = Bigint4dpp(1);
+            mask.mul2Exp(Bits);
+            mask.subUi(1);
+            Bigint4dpp t = Bigint4dpp.copyOf(value);
+            t.bitCom();
+            t.bitAnd(mask);
+            BigintX r;
+            r.value = t;
+            r.wrap();
+            return r;
+        }
+        else
+            static assert(false, "unsupported unary operator " ~ op);
+    }
+
 }
