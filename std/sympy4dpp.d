@@ -2210,3 +2210,301 @@ private bool monomialLess(Expr a, Expr b)
     return compareExpr(a, b) < 0;
 }
 
+private string renderAdd(Expr e)
+{
+    struct Item
+    {
+        Expr term;
+        Rat coeff;
+        Expr rest;
+        int degree;
+    }
+
+    Item[] items;
+    Rat numeric = Rat.zero();
+    foreach (t; e.args)
+    {
+        SplitTerm s = splitCoeff(t);
+        if (s.rest is null)
+        {
+            numeric = ratAdd(numeric, s.coeff);
+            continue;
+        }
+        Item it;
+        it.term = t;
+        it.coeff = s.coeff;
+        it.rest = s.rest;
+        it.degree = factorDegree(s.rest);
+        items ~= it;
+    }
+
+    // Sort non-constant terms: higher total degree first, then by monomial
+    // variable ordering (x^2, x*y, y^2) for polynomial-like expressions.
+    for (size_t i = 1; i < items.length; ++i)
+    {
+        Item key = items[i];
+        size_t j = i;
+        while (j > 0)
+        {
+            Item prev = items[j - 1];
+            bool less;
+            if (key.degree != prev.degree)
+                less = key.degree > prev.degree;
+            else if (monomialLess(key.rest, prev.rest))
+                less = true;
+            else if (monomialLess(prev.rest, key.rest))
+                less = false;
+            else
+                less = ratSign(key.coeff) > ratSign(prev.coeff);
+            if (!less)
+                break;
+            items[j] = items[j - 1];
+            --j;
+        }
+        items[j] = key;
+    }
+
+    bool constantFirst = false;
+    if (!ratIsZero(numeric) && ratSign(numeric) > 0 && items.length > 0)
+    {
+        bool allNegative = true;
+        foreach (it; items)
+            if (ratSign(it.coeff) >= 0)
+                allNegative = false;
+        constantFirst = allNegative;
+    }
+
+    string outv;
+    bool first = true;
+    void appendSigned(string text, bool negative)
+    {
+        if (first)
+        {
+            if (negative)
+                outv ~= "-";
+            outv ~= text;
+            first = false;
+        }
+        else
+        {
+            outv ~= negative ? " - " : " + ";
+            outv ~= text;
+        }
+    }
+
+    string renderItem(Item it)
+    {
+        Rat absCoeff = ratSign(it.coeff) < 0 ? ratNeg(it.coeff) : copyRat(it.coeff);
+        if (ratIsOne(absCoeff))
+        {
+            if (it.rest.kind == Kind.add)
+                return "(" ~ render(it.rest, 0) ~ ")";
+            return render(it.rest, 2);
+        }
+        return render(buildTerm(absCoeff, it.rest), 2);
+    }
+
+    if (constantFirst)
+    {
+        Rat absN = ratSign(numeric) < 0 ? ratNeg(numeric) : copyRat(numeric);
+        Expr numExpr = rationalNode(Bigint4dpp.copyOf(absN.n), Bigint4dpp.copyOf(absN.d));
+        appendSigned(renderNumber(numExpr), false);
+        foreach (it; items)
+            appendSigned(renderItem(it), ratSign(it.coeff) < 0);
+        return outv;
+    }
+
+    foreach (it; items)
+        appendSigned(renderItem(it), ratSign(it.coeff) < 0);
+
+    if (!ratIsZero(numeric))
+    {
+        Rat absN = ratSign(numeric) < 0 ? ratNeg(numeric) : copyRat(numeric);
+        Expr numExpr = rationalNode(Bigint4dpp.copyOf(absN.n), Bigint4dpp.copyOf(absN.d));
+        appendSigned(renderNumber(numExpr), ratSign(numeric) < 0);
+    }
+    return outv;
+}
+
+private string renderMul(Expr e)
+{
+    Rat coeff = Rat.one();
+    size_t start = 0;
+    if (e.args.length > 0 && isNumberNode(e.args[0]))
+    {
+        numericRat(e.args[0], coeff);
+        start = 1;
+    }
+
+    Expr[] numFactors;
+    Expr[] denFactors;
+    foreach (i; start .. e.args.length)
+    {
+        Expr f = e.args[i];
+        Expr invBase, invExp;
+        if (isNegativePowFactor(f, invBase, invExp))
+        {
+            if (invExp is null)
+                denFactors ~= invBase;
+            else
+                denFactors ~= powRaw(invBase, invExp);
+        }
+        else
+        {
+            numFactors ~= f;
+        }
+    }
+
+    bool negative = ratSign(coeff) < 0;
+    Rat absCoeff = negative ? ratNeg(coeff) : copyRat(coeff);
+
+    string[] numParts;
+    if (absCoeff.n.cmpSi(1) != 0 || numFactors.length == 0)
+    {
+        if (!(absCoeff.n.cmpSi(1) == 0 && numFactors.length > 0))
+            numParts ~= absCoeff.n.toString();
+    }
+    foreach (f; numFactors)
+    {
+        string s = render(f, 2);
+        if (f.kind == Kind.add)
+            s = "(" ~ s ~ ")";
+        numParts ~= s;
+    }
+    if (numParts.length == 0)
+        numParts ~= "1";
+
+    string[] denParts;
+    if (absCoeff.d.cmpSi(1) != 0)
+        denParts ~= absCoeff.d.toString();
+    foreach (f; denFactors)
+    {
+        string s = render(f, 3);
+        if (f.kind == Kind.add || f.kind == Kind.mul)
+            s = "(" ~ s ~ ")";
+        denParts ~= s;
+    }
+
+    string numStr;
+    foreach (i, part; numParts)
+    {
+        if (i)
+            numStr ~= "*";
+        numStr ~= part;
+    }
+
+    string outv;
+    if (negative)
+        outv ~= "-";
+    outv ~= numStr;
+    if (denParts.length > 0)
+    {
+        string denStr;
+        foreach (i, part; denParts)
+        {
+            if (i)
+                denStr ~= "*";
+            denStr ~= part;
+        }
+        outv ~= "/";
+        if (denParts.length > 1 || containsChar(denStr, '+') || containsChar(denStr, ' '))
+            outv ~= "(" ~ denStr ~ ")";
+        else if (numParts.length > 1 && containsChar(denStr, '*'))
+            outv ~= "(" ~ denStr ~ ")";
+        else
+            outv ~= denStr;
+    }
+    return outv;
+}
+
+private string renderPow(Expr e)
+{
+    Expr base = e.args[0];
+    Expr exp = e.args[1];
+
+    Rat er;
+    bool expNumeric = numericRat(exp, er);
+
+    if (expNumeric && er.d.cmpSi(2) == 0 && er.n.cmpSi(1) == 0)
+        return "sqrt(" ~ render(base, 0) ~ ")";
+    if (expNumeric && er.d.cmpSi(2) == 0 && er.n.cmpSi(-1) == 0)
+        return "1/sqrt(" ~ render(base, 0) ~ ")";
+    if (expNumeric && ratIsInteger(er) && er.n.cmpSi(-1) == 0)
+    {
+        string b = render(base, 4);
+        if (base.kind == Kind.add || base.kind == Kind.mul)
+            b = "(" ~ b ~ ")";
+        return "1/" ~ b;
+    }
+
+    string b = render(base, 4);
+    if (base.kind == Kind.add || base.kind == Kind.mul ||
+        (base.kind == Kind.integer && base.num.isNegative()) ||
+        (base.kind == Kind.rational && base.num.isNegative()) ||
+        base.kind == Kind.pow)
+        b = "(" ~ b ~ ")";
+
+    string es;
+    if (isNumberNode(exp))
+    {
+        es = renderNumber(exp);
+        if (exp.kind == Kind.rational)
+            es = "(" ~ es ~ ")";
+        else if (exp.kind == Kind.integer && exp.num.isNegative())
+            es = "(" ~ es ~ ")";
+    }
+    else
+    {
+        es = render(exp, 0);
+        if (exp.kind == Kind.add || exp.kind == Kind.mul)
+            es = "(" ~ es ~ ")";
+    }
+    return b ~ "**" ~ es;
+}
+
+private string render(Expr e, int parentPrec)
+{
+    if (e is null)
+        return "<null>";
+    string outv;
+    switch (e.kind)
+    {
+        case Kind.integer:
+        case Kind.rational:
+            outv = renderNumber(e);
+            break;
+        case Kind.symbol:
+        case Kind.constant:
+            outv = e.name;
+            break;
+        case Kind.add:
+            outv = renderAdd(e);
+            break;
+        case Kind.mul:
+            outv = renderMul(e);
+            break;
+        case Kind.pow:
+            outv = renderPow(e);
+            break;
+        case Kind.func:
+            outv = e.name ~ "(";
+            foreach (i, a; e.args)
+            {
+                if (i)
+                    outv ~= ", ";
+                outv ~= render(a, 0);
+            }
+            outv ~= ")";
+            break;
+        default:
+            break;
+    }
+    return outv;
+}
+
+private string str(Expr e)
+{
+    return render(e, 0);
+}
+
+//===----------------------------------------------------------------------===//
