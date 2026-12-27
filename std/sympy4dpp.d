@@ -5757,3 +5757,93 @@ string evalf(long v, int digits = 15) { return evalfString(integerNode(v), digit
 string N(long v, int digits = 15) { return evalfString(integerNode(v), digits); }
 
 //===----------------------------------------------------------------------===//
+// Common SymPy-style function and simplification interfaces
+//===----------------------------------------------------------------------===//
+
+Expr simplify(Expr e) { return simplifyImpl(e); }
+Expr cancel(Expr e) { return cancelImpl(e); }
+Expr trigsimp(Expr e) { return trigsimpImpl(e); }
+Expr powsimp(Expr e) { return powsimpImpl(e); }
+Expr together(Expr e) { return togetherImpl(e); }
+Expr apart(Expr e) { return apartImpl(e); }
+Expr ratsimp(Expr e) { return cancelImpl(e); }
+Expr radsimp(Expr e) { return simplifyImpl(e); }
+
+Expr sin(Expr x) { return functionImpl("sin", x); }
+Expr cos(Expr x) { return functionImpl("cos", x); }
+Expr tan(Expr x) { return functionImpl("tan", x); }
+Expr cot(Expr x) { return functionImpl("cot", x); }
+Expr sec(Expr x) { return functionImpl("sec", x); }
+Expr csc(Expr x) { return functionImpl("csc", x); }
+Expr asin(Expr x) { return functionImpl("asin", x); }
+Expr acos(Expr x) { return functionImpl("acos", x); }
+Expr atan(Expr x) { return functionImpl("atan", x); }
+Expr sinh(Expr x) { return functionImpl("sinh", x); }
+Expr cosh(Expr x) { return functionImpl("cosh", x); }
+Expr tanh(Expr x) { return functionImpl("tanh", x); }
+Expr asinh(Expr x) { return functionImpl("asinh", x); }
+Expr acosh(Expr x) { return functionImpl("acosh", x); }
+Expr atanh(Expr x) { return functionImpl("atanh", x); }
+Expr exp(Expr x) { return functionImpl("exp", x); }
+Expr log(Expr x) { return functionImpl("log", x); }
+Expr ln(Expr x) { return functionImpl("log", x); }
+Expr sqrt(Expr x) { return powerImpl(x, rationalNode(Bigint4dpp(1), Bigint4dpp(2))); }
+Expr cbrt(Expr x) { return powerImpl(x, rationalNode(Bigint4dpp(1), Bigint4dpp(3))); }
+Expr root(Expr x, long n) { return powerImpl(x, rationalNode(Bigint4dpp(1), Bigint4dpp(n))); }
+Expr Abs(Expr x) { return functionImpl("abs", x); }
+Expr abs(Expr x) { return functionImpl("abs", x); }
+Expr conjugate(Expr x) { return func("conjugate", [x]); }
+Expr re(Expr x) { return func("re", [x]); }
+Expr im(Expr x) { return func("im", [x]); }
+
+/// Two-argument log: log(x, base) = log(x)/log(base).
+Expr log(Expr x, Expr base)
+{
+    return divExpr(functionImpl("log", x), functionImpl("log", base));
+}
+
+Expr factorial(Expr n)
+{
+    Bigint4dpp v;
+    if (asIntegerValue(n, v) && !v.isNegative() && v.bitLength() <= 15)
+    {
+        long k = v.toLong();
+        Bigint4dpp result = Bigint4dpp(1);
+        for (long i = 2; i <= k; ++i)
+            result = result * Bigint4dpp(i);
+        return integerNode(result);
+    }
+    return func("factorial", [n]);
+}
+
+Expr factorial(long n) { return factorial(integerNode(n)); }
+
+Expr binomial(Expr n, Expr k)
+{
+    Bigint4dpp a, b;
+    if (asIntegerValue(n, a) && asIntegerValue(k, b) && !a.isNegative() && !b.isNegative() &&
+        a.bitLength() <= 15 && b.bitLength() <= 15)
+    {
+        long nn = a.toLong();
+        long kk = b.toLong();
+        if (kk > nn)
+            return integerNode(0);
+        if (kk > nn - kk)
+            kk = nn - kk;
+        Bigint4dpp result = Bigint4dpp(1);
+        for (long i = 1; i <= kk; ++i)
+        {
+            result = result * Bigint4dpp(nn - kk + i);
+            Bigint4dpp divisor = Bigint4dpp(i);
+            result = result.tdivQ(divisor);
+        }
+        return integerNode(result);
+    }
+    return func("binomial", [n, k]);
+}
+
+Expr binomial(long n, long k) { return binomial(integerNode(n), integerNode(k)); }
+
+/// Basic symbolic limit.  Handles removable rational singularities, direct
+/// substitution and sin(u)/u -> 1 as u -> 0.  Unsupported limits stay
+/// unevaluated as `Limit(expr, x, point)`.
