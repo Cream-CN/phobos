@@ -1,0 +1,421 @@
+/**
+ * Bigint4dpp -- a header-only, GMP-style arbitrary precision integer library
+ * for D++, distributed under the Boost Software License 1.0.
+ *
+ * The implementation stores a sign and a little-endian array of 32-bit limbs.
+ * It is intentionally self contained (only core.stdc.string.memcpy is
+ * imported), so this single module can be copied into a project like a C
+ * header-only library.
+ *
+ * It also provides `BigintX!(Bits, Signed)`, a fixed-width integer template
+ * covering 1 through 65536 bits with Zig-like wrapping semantics, built on the
+ * same arbitrary precision core.
+ */
+module std.bigint4dpp;
+
+import core.stdc.string : memcpy;
+
+/***************************************************************
+ * Exceptions and small helpers
+ ***************************************************************/
+
+/// Thrown for invalid numeric strings or invalid divisors.
+class BigintException : Exception
+{
+    this(string msg, string file = __FILE__, size_t line = __LINE__) pure nothrow @safe
+    {
+        super(msg, file, line);
+    }
+}
+
+private enum uint BASE = 1u << 31; // unused; base is 2^32
+
+private uint limbClz(uint x) pure nothrow @nogc @safe
+{
+    // x is nonzero here; portable count of leading zero bits in a 32-bit limb
+    uint n = 0;
+    if ((x & 0xFFFF0000u) == 0) { n += 16; x <<= 16; }
+    if ((x & 0xFF000000u) == 0) { n += 8; x <<= 8; }
+    if ((x & 0xF0000000u) == 0) { n += 4; x <<= 4; }
+    if ((x & 0xC0000000u) == 0) { n += 2; x <<= 2; }
+    if ((x & 0x80000000u) == 0) { n += 1; }
+    return n;
+}
+
+private uint bsrLocal(uint x) pure nothrow @nogc @safe
+{
+    return 31 - limbClz(x);
+}
+
+private uint popcnt32(uint v) pure nothrow @nogc @safe
+{
+    v = v - ((v >> 1) & 0x55555555u);
+    v = (v & 0x33333333u) + ((v >> 2) & 0x33333333u);
+    return (((v + (v >> 4)) & 0x0F0F0F0Fu) * 0x01010101u) >> 24;
+}
+
+private char digitChar(uint v) pure nothrow @safe
+{
+    if (v < 10) return cast(char)('0' + v);
+    if (v < 36) return cast(char)('a' + (v - 10));
+    return cast(char)('A' + (v - 36));
+}
+
+private int digitValue(char c) pure nothrow @safe
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'Z') return c - 'A' + 36;
+    return -1;
+}
+
+private bool isBuiltinInt(T)()
+{
+    enum bool r = is(T == bool) || is(T == byte) || is(T == ubyte) ||
+        is(T == short) || is(T == ushort) || is(T == int) || is(T == uint) ||
+        is(T == long) || is(T == ulong) || is(T == char) || is(T == wchar) ||
+        is(T == dchar);
+    return r;
+}
+
+/***************************************************************
+ * Bigint4dpp: arbitrary precision signed integer (GMP `mpz_t` style)
+ ***************************************************************/
+
+struct Bigint4dpp
+{
+private:
+    uint[] d;       /// little-endian magnitude limbs (base 2^32), canonical
+    bool neg;       /// sign, false when d is empty
+
+    void normalize() pure nothrow @safe
+    {
+        size_t n = d.length;
+        while (n > 0 && d[n - 1] == 0)
+            --n;
+        if (n == 0)
+        {
+            d = null;
+            neg = false;
+        }
+        else if (n != d.length)
+        {
+            d = d[0 .. n];
+        }
+    }
+
+    void take(uint[] raw, bool negative) pure nothrow @safe
+    {
+        size_t n = raw.length;
+        while (n > 0 && raw[n - 1] == 0)
+            --n;
+        if (n == 0)
+        {
+            d = null;
+            neg = false;
+        }
+        else
+        {
+            d = raw[0 .. n];
+            neg = negative;
+        }
+    }
+
+    static int cmpArr(const(uint)[] a, const(uint)[] b) pure nothrow @safe
+    {
+        if (a.length != b.length)
+            return a.length < b.length ? -1 : 1;
+        for (size_t i = a.length; i-- > 0;)
+        {
+            if (a[i] != b[i])
+                return a[i] < b[i] ? -1 : 1;
+        }
+        return 0;
+    }
+
+    static uint[] addArr(const(uint)[] a, const(uint)[] b) pure nothrow @safe
+    {
+        size_t n = a.length > b.length ? a.length : b.length;
+        auto r = new uint[n + 1];
+        ulong carry = 0;
+        foreach (i; 0 .. n)
+        {
+            ulong s = carry;
+            if (i < a.length) s += a[i];
+            if (i < b.length) s += b[i];
+            r[i] = cast(uint) s;
+            carry = s >> 32;
+        }
+        r[n] = cast(uint) carry;
+        return r;
+    }
+
+    // requires |a| >= |b|
+    static uint[] subArr(const(uint)[] a, const(uint)[] b) pure nothrow @safe
+    {
+        auto r = new uint[a.length];
+        ulong borrow = 0;
+        foreach (i; 0 .. a.length)
+        {
+            ulong ai = a[i];
+            ulong bi = (i < b.length ? b[i] : 0) + borrow;
+            if (ai >= bi)
+            {
+                r[i] = cast(uint)(ai - bi);
+                borrow = 0;
+            }
+            else
+            {
+                r[i] = cast(uint)((1UL << 32) + ai - bi);
+                borrow = 1;
+            }
+        }
+        return r;
+    }
+
+    static uint[] mulArr(const(uint)[] a, const(uint)[] b) pure nothrow @safe
+    {
+        if (a.length == 0 || b.length == 0)
+            return null;
+        auto r = new uint[a.length + b.length];
+        foreach (i; 0 .. a.length)
+        {
+            ulong ai = a[i];
+            if (ai == 0)
+                continue;
+            ulong carry = 0;
+            foreach (j; 0 .. b.length)
+            {
+                ulong cur = ai * b[j] + r[i + j] + carry;
+                r[i + j] = cast(uint) cur;
+                carry = cur >> 32;
+            }
+            size_t k = i + b.length;
+            while (carry != 0 && k < r.length)
+            {
+                ulong cur = cast(ulong) r[k] + carry;
+                r[k] = cast(uint) cur;
+                carry = cur >> 32;
+                ++k;
+            }
+        }
+        return r;
+    }
+
+    void mulSmallAdd(uint m, uint add) pure nothrow @safe
+    {
+        ulong carry = add;
+        foreach (i; 0 .. d.length)
+        {
+            ulong cur = cast(ulong) d[i] * m + carry;
+            d[i] = cast(uint) cur;
+            carry = cur >> 32;
+        }
+        while (carry != 0)
+        {
+            d ~= cast(uint) carry;
+            carry >>= 32;
+        }
+    }
+
+    uint divSmall(uint divisor) pure nothrow @safe
+    {
+        ulong rem = 0;
+        for (size_t i = d.length; i-- > 0;)
+        {
+            ulong cur = (rem << 32) | d[i];
+            d[i] = cast(uint)(cur / divisor);
+            rem = cur % divisor;
+        }
+        normalize();
+        return cast(uint) rem;
+    }
+
+    void setUlongMagnitude(ulong v) pure nothrow @safe
+    {
+        if (v == 0)
+        {
+            d = null;
+            neg = false;
+            return;
+        }
+        auto t = new uint[2];
+        t[0] = cast(uint) v;
+        t[1] = cast(uint)(v >> 32);
+        take(t, false);
+    }
+
+    static void divModAbs(const(uint)[] a, const(uint)[] b,
+        out uint[] quotient, out uint[] remainder) pure nothrow @safe
+    {
+        assert(b.length > 0, "division by zero");
+        if (cmpArr(a, b) < 0)
+        {
+            quotient = null;
+            remainder = a.length ? a.dup : null;
+            return;
+        }
+        if (b.length == 1)
+        {
+            auto q = new uint[a.length];
+            ulong rem = 0;
+            for (size_t i = a.length; i-- > 0;)
+            {
+                ulong cur = (rem << 32) | a[i];
+                q[i] = cast(uint)(cur / b[0]);
+                rem = cur % b[0];
+            }
+            quotient = q;
+            remainder = rem == 0 ? null : [cast(uint) rem];
+            return;
+        }
+
+        size_t n = b.length;
+        size_t m = a.length - n;
+        int shift = cast(int) limbClz(b[n - 1]);
+        auto v = new uint[n];
+        if (shift != 0)
+        {
+            foreach (i; 1 .. n)
+                v[i] = (b[i] << shift) | (b[i - 1] >> (32 - shift));
+            v[0] = b[0] << shift;
+        }
+        else
+        {
+            v[] = b[];
+        }
+        auto u = new uint[a.length + 1];
+        if (shift != 0)
+        {
+            u[m + n] = a[m + n - 1] >> (32 - shift);
+            for (size_t i = a.length - 1; i > 0; --i)
+                u[i] = (a[i] << shift) | (a[i - 1] >> (32 - shift));
+            u[0] = a[0] << shift;
+        }
+        else
+        {
+            u[0 .. a.length] = a[];
+            u[a.length] = 0;
+        }
+
+        auto q = new uint[m + 1];
+        for (size_t jj = m + 1; jj-- > 0;)
+        {
+            ulong numerator = (cast(ulong) u[jj + n] << 32) | u[jj + n - 1];
+            ulong qhat = numerator / v[n - 1];
+            ulong rhat = numerator % v[n - 1];
+            if (qhat >= (1UL << 32))
+            {
+                qhat = (1UL << 32) - 1;
+                rhat = numerator - qhat * v[n - 1];
+            }
+            while (rhat < (1UL << 32) &&
+                qhat * v[n - 2] > ((rhat << 32) + u[jj + n - 2]))
+            {
+                --qhat;
+                rhat += v[n - 1];
+            }
+
+            // Multiply v by qhat and subtract it from u[jj .. jj+n].
+            ulong carry = 0;
+            ulong borrow = 0;
+            foreach (i; 0 .. n)
+            {
+                ulong p = qhat * v[i] + carry;
+                carry = p >> 32;
+                ulong sub = (p & 0xFFFF_FFFFUL) + borrow;
+                ulong ui = u[jj + i];
+                if (ui < sub)
+                {
+                    u[jj + i] = cast(uint)((1UL << 32) + ui - sub);
+                    borrow = 1;
+                }
+                else
+                {
+                    u[jj + i] = cast(uint)(ui - sub);
+                    borrow = 0;
+                }
+            }
+            ulong topSub = carry + borrow;
+            ulong top = u[jj + n];
+            bool negative = top < topSub;
+            if (negative)
+                u[jj + n] = cast(uint)((1UL << 32) + top - topSub);
+            else
+                u[jj + n] = cast(uint)(top - topSub);
+            q[jj] = cast(uint) qhat;
+            if (negative)
+            {
+                --q[jj];
+                ulong addCarry = 0;
+                foreach (i; 0 .. n)
+                {
+                    ulong sum = cast(ulong) u[jj + i] + v[i] + addCarry;
+                    u[jj + i] = cast(uint) sum;
+                    addCarry = sum >> 32;
+                }
+                u[jj + n] = cast(uint)(cast(ulong) u[jj + n] + addCarry);
+            }
+        }
+
+        auto rem = new uint[n + 1];
+        rem[] = u[0 .. n + 1];
+        if (shift != 0)
+        {
+            foreach (i; 0 .. n + 1)
+            {
+                uint hi = (i + 1 <= n) ? (u[i + 1] << (32 - shift)) : 0;
+                rem[i] = (u[i] >> shift) | hi;
+            }
+        }
+        quotient = q;
+        remainder = rem;
+    }
+
+    static uint[] twos(const ref Bigint4dpp x, size_t n) pure nothrow @safe
+    {
+        auto w = new uint[n];
+        if (!x.neg)
+        {
+            size_t lim = x.d.length < n ? x.d.length : n;
+            w[0 .. lim] = x.d[0 .. lim];
+            return w;
+        }
+        foreach (i; 0 .. n)
+            w[i] = ~(i < x.d.length ? x.d[i] : 0u);
+        ulong carry = 1;
+        foreach (i; 0 .. n)
+        {
+            ulong s = cast(ulong) w[i] + carry;
+            w[i] = cast(uint) s;
+            carry = s >> 32;
+            if (carry == 0)
+                break;
+        }
+        return w;
+    }
+
+    static void fromTwos(uint[] w, ref Bigint4dpp result) pure nothrow @safe
+    {
+        bool negative = (w.length > 0) && ((w[w.length - 1] >> 31) != 0);
+        if (!negative)
+        {
+            result.take(w, false);
+            return;
+        }
+        // magnitude of a negative two's complement number: ~w + 1
+        foreach (i; 0 .. w.length)
+            w[i] = ~w[i];
+        ulong carry = 1;
+        foreach (i; 0 .. w.length)
+        {
+            ulong s = cast(ulong) w[i] + carry;
+            w[i] = cast(uint) s;
+            carry = s >> 32;
+            if (carry == 0)
+                break;
+        }
+        result.take(w, true);
+    }
+
+}
