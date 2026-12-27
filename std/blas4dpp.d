@@ -94,6 +94,34 @@ private pragma(inline, true) char blasUpper(char c) pure nothrow @nogc @safe
     return (c >= 'a' && c <= 'z') ? cast(char)(c - ('a' - 'A')) : c;
 }
 
+private bool validTransChar(char c) pure nothrow @nogc @safe
+{
+    return c == 'N' || c == 'T' || c == 'C';
+}
+
+private bool validSideChar(char c) pure nothrow @nogc @safe
+{
+    return c == 'L' || c == 'R';
+}
+
+private bool validUploChar(char c) pure nothrow @nogc @safe
+{
+    return c == 'U' || c == 'L';
+}
+
+private bool validDiagChar(char c) pure nothrow @nogc @safe
+{
+    return c == 'U' || c == 'N';
+}
+
+private bool validLd(bool rowMajor, int ld, int rows, int cols) pure nothrow @nogc @safe
+{
+    if (ld < 1 || rows < 1 || cols < 1)
+        return false;
+    const int need = rowMajor ? cols : rows;
+    return ld >= need;
+}
+
 private pragma(inline, true) size_t matIndex(bool RM, int ld, int r, int c) pure nothrow @nogc @safe
 {
     return RM ? cast(size_t)r * cast(size_t)ld + cast(size_t)c
@@ -378,12 +406,24 @@ private void gemmCore(T, bool RM)(char transA, char transB, int m, int n, int k,
 
     const ta = blasUpper(transA);
     const tb = blasUpper(transB);
+    if (!validTransChar(ta) || !validTransChar(tb))
+        return;
+    if (C is null || !validLd(RM, ldc, m, n))
+        return;
 
     if (isZeroT(alpha) || k <= 0)
     {
         gemmScaleOnly!(T, RM)(beta, C, ldc, m, n);
         return;
     }
+    if (A is null || B is null)
+        return;
+    const int aRows = (ta == 'N') ? m : k;
+    const int aCols = (ta == 'N') ? k : m;
+    const int bRows = (tb == 'N') ? k : n;
+    const int bCols = (tb == 'N') ? n : k;
+    if (!validLd(RM, lda, aRows, aCols) || !validLd(RM, ldb, bRows, bCols))
+        return;
 
     enum int MB = GemmBlock!T.MB;
     enum int NB = GemmBlock!T.NB;
@@ -561,8 +601,16 @@ private void symmCore(T, bool RM)(char side, char uplo, int m, int n,
 
     const sd = blasUpper(side);
     const ul = blasUpper(uplo);
+    if (!validSideChar(sd) || !validUploChar(ul))
+        return;
+    if (A is null || B is null || C is null)
+        return;
     const int dim = (sd == 'L') ? m : n;
-    T[] full = new T[dim * dim];
+    if (!validLd(RM, lda, dim, dim) || !validLd(RM, ldb, m, n) ||
+        !validLd(RM, ldc, m, n))
+        return;
+    const size_t dimSz = cast(size_t) dim;
+    T[] full = new T[dimSz * dimSz];
     materializeTriangle!(T, RM, false)(full.ptr, A, lda, ul, dim);
 
     if (sd == 'L')
@@ -583,8 +631,16 @@ private void hemmCore(T, bool RM)(char side, char uplo, int m, int n,
 
     const sd = blasUpper(side);
     const ul = blasUpper(uplo);
+    if (!validSideChar(sd) || !validUploChar(ul))
+        return;
+    if (A is null || B is null || C is null)
+        return;
     const int dim = (sd == 'L') ? m : n;
-    T[] full = new T[dim * dim];
+    if (!validLd(RM, lda, dim, dim) || !validLd(RM, ldb, m, n) ||
+        !validLd(RM, ldc, m, n))
+        return;
+    const size_t dimSz = cast(size_t) dim;
+    T[] full = new T[dimSz * dimSz];
     materializeTriangle!(T, RM, true)(full.ptr, A, lda, ul, dim);
 
     if (sd == 'L')
@@ -730,20 +786,30 @@ private void syrkCore(T, bool RM)(char uplo, char trans, int n, int k,
         return;
     const ul = blasUpper(uplo);
     const tr = blasUpper(trans);
-    if (tr == 'C')
-    {
-        syrkCoreFallback!(T, RM)(ul, tr, n, k, alpha, A, lda, beta, C, ldc);
+    if (!validUploChar(ul) || !validTransChar(tr))
         return;
-    }
+    if (C is null || !validLd(RM, ldc, n, n))
+        return;
     if (k <= 0 || isZeroT(alpha))
     {
         syrkScaleOnly!(T, RM)(ul, C, ldc, n, beta);
         return;
     }
+    if (A is null)
+        return;
+    const int aRows = (tr == 'N') ? n : k;
+    const int aCols = (tr == 'N') ? k : n;
+    if (!validLd(RM, lda, aRows, aCols))
+        return;
+    if (tr == 'C')
+    {
+        syrkCoreFallback!(T, RM)(ul, tr, n, k, alpha, A, lda, beta, C, ldc);
+        return;
+    }
 
     const char ta = (tr == 'N') ? 'N' : 'T';
     const char tb = (tr == 'N') ? 'T' : 'N';
-    T[] tmp = new T[n * n];
+    T[] tmp = new T[cast(size_t)n * cast(size_t)n];
     gemmCore!(T, RM)(ta, tb, n, n, k, alpha, A, lda, A, lda,
                      zeroT!T(), tmp.ptr, n);
     finishSyrkTri!(T, RM)(ul, C, ldc, tmp.ptr, n, beta);
@@ -757,17 +823,27 @@ private void herkCore(T, bool RM)(char uplo, char trans, int n, int k,
         return;
     const ul = blasUpper(uplo);
     char tr = blasUpper(trans);
+    if (!validUploChar(ul) || !validTransChar(tr))
+        return;
     if (tr == 'T')
         tr = 'C';
+    if (C is null || !validLd(RM, ldc, n, n))
+        return;
     if (k <= 0 || alpha == 0)
     {
         herkScaleOnly!(T, RM)(ul, C, ldc, n, beta);
         return;
     }
+    if (A is null)
+        return;
+    const int aRows = (tr == 'N') ? n : k;
+    const int aCols = (tr == 'N') ? k : n;
+    if (!validLd(RM, lda, aRows, aCols))
+        return;
 
     const char ta = (tr == 'N') ? 'N' : 'C';
     const char tb = (tr == 'N') ? 'C' : 'N';
-    T[] tmp = new T[n * n];
+    T[] tmp = new T[cast(size_t)n * cast(size_t)n];
     gemmCore!(T, RM)(ta, tb, n, n, k, fromRealT!T(alpha), A, lda, A, lda,
                      zeroT!T(), tmp.ptr, n);
     finishHerkTri!(T, RM)(ul, C, ldc, tmp.ptr, n, beta);
@@ -783,20 +859,30 @@ private void syr2kCore(T, bool RM)(char uplo, char trans, int n, int k,
         return;
     const ul = blasUpper(uplo);
     const tr = blasUpper(trans);
-    if (tr == 'C')
-    {
-        syr2kCoreFallback!(T, RM)(ul, tr, n, k, alpha, A, lda, B, ldb, beta, C, ldc);
+    if (!validUploChar(ul) || !validTransChar(tr))
         return;
-    }
+    if (C is null || !validLd(RM, ldc, n, n))
+        return;
     if (k <= 0 || isZeroT(alpha))
     {
         syrkScaleOnly!(T, RM)(ul, C, ldc, n, beta);
         return;
     }
+    if (A is null || B is null)
+        return;
+    const int aRows = (tr == 'N') ? n : k;
+    const int aCols = (tr == 'N') ? k : n;
+    if (!validLd(RM, lda, aRows, aCols) || !validLd(RM, ldb, aRows, aCols))
+        return;
+    if (tr == 'C')
+    {
+        syr2kCoreFallback!(T, RM)(ul, tr, n, k, alpha, A, lda, B, ldb, beta, C, ldc);
+        return;
+    }
 
     const char ta = (tr == 'N') ? 'N' : 'T';
     const char tb = (tr == 'N') ? 'T' : 'N';
-    T[] tmp = new T[n * n];
+    T[] tmp = new T[cast(size_t)n * cast(size_t)n];
     gemmCore!(T, RM)(ta, tb, n, n, k, alpha, A, lda, B, ldb,
                      zeroT!T(), tmp.ptr, n);
     gemmCore!(T, RM)(ta, tb, n, n, k, alpha, B, ldb, A, lda,
@@ -813,18 +899,28 @@ private void her2kCore(T, bool RM)(char uplo, char trans, int n, int k,
         return;
     const ul = blasUpper(uplo);
     char tr = blasUpper(trans);
+    if (!validUploChar(ul) || !validTransChar(tr))
+        return;
     if (tr == 'T')
         tr = 'C';
+    if (C is null || !validLd(RM, ldc, n, n))
+        return;
     if (k <= 0 || isZeroT(alpha))
     {
         herkScaleOnly!(T, RM)(ul, C, ldc, n, beta);
         return;
     }
+    if (A is null || B is null)
+        return;
+    const int aRows = (tr == 'N') ? n : k;
+    const int aCols = (tr == 'N') ? k : n;
+    if (!validLd(RM, lda, aRows, aCols) || !validLd(RM, ldb, aRows, aCols))
+        return;
 
     const char ta = (tr == 'N') ? 'N' : 'C';
     const char tb = (tr == 'N') ? 'C' : 'N';
     const T alphaConj = conjT!T(alpha);
-    T[] tmp = new T[n * n];
+    T[] tmp = new T[cast(size_t)n * cast(size_t)n];
     gemmCore!(T, RM)(ta, tb, n, n, k, alpha, A, lda, B, ldb,
                      zeroT!T(), tmp.ptr, n);
     gemmCore!(T, RM)(ta, tb, n, n, k, alphaConj, B, ldb, A, lda,
@@ -843,6 +939,17 @@ private void trmmCore(T, bool RM)(char side, char uplo, char trans, char diag,
 
     if (m <= 0 || n <= 0)
         return;
+    if (!validSideChar(sd) || !validUploChar(ul) ||
+        !validTransChar(tr) || !validDiagChar(dg))
+        return;
+    if (B is null || !validLd(RM, ldb, m, n))
+        return;
+    if (!isZeroT(alpha))
+    {
+        const int dim = (sd == 'L') ? m : n;
+        if (A is null || !validLd(RM, lda, dim, dim))
+            return;
+    }
 
     if (isZeroT(alpha))
     {
@@ -900,10 +1007,22 @@ private void trsmCore(T, bool RM)(char side, char uplo, char trans, char diag,
     const ul = blasUpper(uplo);
     const tr = blasUpper(trans);
     const dg = blasUpper(diag);
-    const bool lower = (ul == 'L') ^ (tr != 'N');
 
     if (m <= 0 || n <= 0)
         return;
+    if (!validSideChar(sd) || !validUploChar(ul) ||
+        !validTransChar(tr) || !validDiagChar(dg))
+        return;
+    if (B is null || !validLd(RM, ldb, m, n))
+        return;
+    if (!isZeroT(alpha))
+    {
+        const int dim = (sd == 'L') ? m : n;
+        if (A is null || !validLd(RM, lda, dim, dim))
+            return;
+    }
+
+    const bool lower = (ul == 'L') ^ (tr != 'N');
 
     if (isZeroT(alpha))
     {
@@ -1000,27 +1119,34 @@ enum BlasLayout : int
 
 private char enumTransToChar(int t) pure nothrow @nogc @safe
 {
-    final switch (t)
+    switch (t)
     {
         case CblasNoTrans: return 'N';
         case CblasTrans: return 'T';
         case CblasConjTrans: return 'C';
+        default: return '?';
     }
 }
 
 private char enumSideToChar(int s) pure nothrow @nogc @safe
 {
-    return s == CblasLeft ? 'L' : 'R';
+    if (s == CblasLeft) return 'L';
+    if (s == CblasRight) return 'R';
+    return '?';
 }
 
 private char enumUploToChar(int u) pure nothrow @nogc @safe
 {
-    return u == CblasUpper ? 'U' : 'L';
+    if (u == CblasUpper) return 'U';
+    if (u == CblasLower) return 'L';
+    return '?';
 }
 
 private char enumDiagToChar(int d) pure nothrow @nogc @safe
 {
-    return d == CblasUnit ? 'U' : 'N';
+    if (d == CblasUnit) return 'U';
+    if (d == CblasNonUnit) return 'N';
+    return '?';
 }
 
 // Placeholder marker for generated ABI bindings.
@@ -1296,180 +1422,240 @@ extern (C) void ztrsm_(const(char)* side, const(char)* uplo, const(char)* trans,
 // ---------------------------------------------------------------------------
 extern (C) void cblas_sgemm(int order, int transa, int transb, int m, int n, int k, float alpha, const(float)* a, int lda, const(float)* b, int ldb, float beta, float* c, int ldc)
 {
+    if (order != CblasColMajor && order != CblasRowMajor)
+        return;
     if (order == CblasColMajor) gemmCore!(float, false)(enumTransToChar(transa), enumTransToChar(transb), m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
     else gemmCore!(float, true)(enumTransToChar(transa), enumTransToChar(transb), m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
 }
 
 extern (C) void cblas_ssymm(int order, int side, int uplo, int m, int n, float alpha, const(float)* a, int lda, const(float)* b, int ldb, float beta, float* c, int ldc)
 {
+    if (order != CblasColMajor && order != CblasRowMajor)
+        return;
     if (order == CblasColMajor) symmCore!(float, false)(enumSideToChar(side), enumUploToChar(uplo), m, n, alpha, a, lda, b, ldb, beta, c, ldc);
     else symmCore!(float, true)(enumSideToChar(side), enumUploToChar(uplo), m, n, alpha, a, lda, b, ldb, beta, c, ldc);
 }
 
 extern (C) void cblas_ssyrk(int order, int uplo, int trans, int n, int k, float alpha, const(float)* a, int lda, float beta, float* c, int ldc)
 {
+    if (order != CblasColMajor && order != CblasRowMajor)
+        return;
     if (order == CblasColMajor) syrkCore!(float, false)(enumUploToChar(uplo), enumTransToChar(trans), n, k, alpha, a, lda, beta, c, ldc);
     else syrkCore!(float, true)(enumUploToChar(uplo), enumTransToChar(trans), n, k, alpha, a, lda, beta, c, ldc);
 }
 
 extern (C) void cblas_ssyr2k(int order, int uplo, int trans, int n, int k, float alpha, const(float)* a, int lda, const(float)* b, int ldb, float beta, float* c, int ldc)
 {
+    if (order != CblasColMajor && order != CblasRowMajor)
+        return;
     if (order == CblasColMajor) syr2kCore!(float, false)(enumUploToChar(uplo), enumTransToChar(trans), n, k, alpha, a, lda, b, ldb, beta, c, ldc);
     else syr2kCore!(float, true)(enumUploToChar(uplo), enumTransToChar(trans), n, k, alpha, a, lda, b, ldb, beta, c, ldc);
 }
 
 extern (C) void cblas_strmm(int order, int side, int uplo, int trans, int diag, int m, int n, float alpha, const(float)* a, int lda, float* b, int ldb)
 {
+    if (order != CblasColMajor && order != CblasRowMajor)
+        return;
     if (order == CblasColMajor) trmmCore!(float, false)(enumSideToChar(side), enumUploToChar(uplo), enumTransToChar(trans), enumDiagToChar(diag), m, n, alpha, a, lda, b, ldb);
     else trmmCore!(float, true)(enumSideToChar(side), enumUploToChar(uplo), enumTransToChar(trans), enumDiagToChar(diag), m, n, alpha, a, lda, b, ldb);
 }
 
 extern (C) void cblas_strsm(int order, int side, int uplo, int trans, int diag, int m, int n, float alpha, const(float)* a, int lda, float* b, int ldb)
 {
+    if (order != CblasColMajor && order != CblasRowMajor)
+        return;
     if (order == CblasColMajor) trsmCore!(float, false)(enumSideToChar(side), enumUploToChar(uplo), enumTransToChar(trans), enumDiagToChar(diag), m, n, alpha, a, lda, b, ldb);
     else trsmCore!(float, true)(enumSideToChar(side), enumUploToChar(uplo), enumTransToChar(trans), enumDiagToChar(diag), m, n, alpha, a, lda, b, ldb);
 }
 
 extern (C) void cblas_dgemm(int order, int transa, int transb, int m, int n, int k, double alpha, const(double)* a, int lda, const(double)* b, int ldb, double beta, double* c, int ldc)
 {
+    if (order != CblasColMajor && order != CblasRowMajor)
+        return;
     if (order == CblasColMajor) gemmCore!(double, false)(enumTransToChar(transa), enumTransToChar(transb), m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
     else gemmCore!(double, true)(enumTransToChar(transa), enumTransToChar(transb), m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
 }
 
 extern (C) void cblas_dsymm(int order, int side, int uplo, int m, int n, double alpha, const(double)* a, int lda, const(double)* b, int ldb, double beta, double* c, int ldc)
 {
+    if (order != CblasColMajor && order != CblasRowMajor)
+        return;
     if (order == CblasColMajor) symmCore!(double, false)(enumSideToChar(side), enumUploToChar(uplo), m, n, alpha, a, lda, b, ldb, beta, c, ldc);
     else symmCore!(double, true)(enumSideToChar(side), enumUploToChar(uplo), m, n, alpha, a, lda, b, ldb, beta, c, ldc);
 }
 
 extern (C) void cblas_dsyrk(int order, int uplo, int trans, int n, int k, double alpha, const(double)* a, int lda, double beta, double* c, int ldc)
 {
+    if (order != CblasColMajor && order != CblasRowMajor)
+        return;
     if (order == CblasColMajor) syrkCore!(double, false)(enumUploToChar(uplo), enumTransToChar(trans), n, k, alpha, a, lda, beta, c, ldc);
     else syrkCore!(double, true)(enumUploToChar(uplo), enumTransToChar(trans), n, k, alpha, a, lda, beta, c, ldc);
 }
 
 extern (C) void cblas_dsyr2k(int order, int uplo, int trans, int n, int k, double alpha, const(double)* a, int lda, const(double)* b, int ldb, double beta, double* c, int ldc)
 {
+    if (order != CblasColMajor && order != CblasRowMajor)
+        return;
     if (order == CblasColMajor) syr2kCore!(double, false)(enumUploToChar(uplo), enumTransToChar(trans), n, k, alpha, a, lda, b, ldb, beta, c, ldc);
     else syr2kCore!(double, true)(enumUploToChar(uplo), enumTransToChar(trans), n, k, alpha, a, lda, b, ldb, beta, c, ldc);
 }
 
 extern (C) void cblas_dtrmm(int order, int side, int uplo, int trans, int diag, int m, int n, double alpha, const(double)* a, int lda, double* b, int ldb)
 {
+    if (order != CblasColMajor && order != CblasRowMajor)
+        return;
     if (order == CblasColMajor) trmmCore!(double, false)(enumSideToChar(side), enumUploToChar(uplo), enumTransToChar(trans), enumDiagToChar(diag), m, n, alpha, a, lda, b, ldb);
     else trmmCore!(double, true)(enumSideToChar(side), enumUploToChar(uplo), enumTransToChar(trans), enumDiagToChar(diag), m, n, alpha, a, lda, b, ldb);
 }
 
 extern (C) void cblas_dtrsm(int order, int side, int uplo, int trans, int diag, int m, int n, double alpha, const(double)* a, int lda, double* b, int ldb)
 {
+    if (order != CblasColMajor && order != CblasRowMajor)
+        return;
     if (order == CblasColMajor) trsmCore!(double, false)(enumSideToChar(side), enumUploToChar(uplo), enumTransToChar(trans), enumDiagToChar(diag), m, n, alpha, a, lda, b, ldb);
     else trsmCore!(double, true)(enumSideToChar(side), enumUploToChar(uplo), enumTransToChar(trans), enumDiagToChar(diag), m, n, alpha, a, lda, b, ldb);
 }
 
 extern (C) void cblas_cgemm(int order, int transa, int transb, int m, int n, int k, const(void)* alpha, const(void)* a, int lda, const(void)* b, int ldb, const(void)* beta, void* c, int ldc)
 {
+    if (order != CblasColMajor && order != CblasRowMajor)
+        return;
     if (order == CblasColMajor) gemmCore!(ComplexF, false)(enumTransToChar(transa), enumTransToChar(transb), m, n, k, *cast(const(ComplexF)*)alpha, cast(const(ComplexF)*)a, lda, cast(const(ComplexF)*)b, ldb, *cast(const(ComplexF)*)beta, cast(ComplexF*)c, ldc);
     else gemmCore!(ComplexF, true)(enumTransToChar(transa), enumTransToChar(transb), m, n, k, *cast(const(ComplexF)*)alpha, cast(const(ComplexF)*)a, lda, cast(const(ComplexF)*)b, ldb, *cast(const(ComplexF)*)beta, cast(ComplexF*)c, ldc);
 }
 
 extern (C) void cblas_csymm(int order, int side, int uplo, int m, int n, const(void)* alpha, const(void)* a, int lda, const(void)* b, int ldb, const(void)* beta, void* c, int ldc)
 {
+    if (order != CblasColMajor && order != CblasRowMajor)
+        return;
     if (order == CblasColMajor) symmCore!(ComplexF, false)(enumSideToChar(side), enumUploToChar(uplo), m, n, *cast(const(ComplexF)*)alpha, cast(const(ComplexF)*)a, lda, cast(const(ComplexF)*)b, ldb, *cast(const(ComplexF)*)beta, cast(ComplexF*)c, ldc);
     else symmCore!(ComplexF, true)(enumSideToChar(side), enumUploToChar(uplo), m, n, *cast(const(ComplexF)*)alpha, cast(const(ComplexF)*)a, lda, cast(const(ComplexF)*)b, ldb, *cast(const(ComplexF)*)beta, cast(ComplexF*)c, ldc);
 }
 
 extern (C) void cblas_chemm(int order, int side, int uplo, int m, int n, const(void)* alpha, const(void)* a, int lda, const(void)* b, int ldb, const(void)* beta, void* c, int ldc)
 {
+    if (order != CblasColMajor && order != CblasRowMajor)
+        return;
     if (order == CblasColMajor) hemmCore!(ComplexF, false)(enumSideToChar(side), enumUploToChar(uplo), m, n, *cast(const(ComplexF)*)alpha, cast(const(ComplexF)*)a, lda, cast(const(ComplexF)*)b, ldb, *cast(const(ComplexF)*)beta, cast(ComplexF*)c, ldc);
     else hemmCore!(ComplexF, true)(enumSideToChar(side), enumUploToChar(uplo), m, n, *cast(const(ComplexF)*)alpha, cast(const(ComplexF)*)a, lda, cast(const(ComplexF)*)b, ldb, *cast(const(ComplexF)*)beta, cast(ComplexF*)c, ldc);
 }
 
 extern (C) void cblas_csyrk(int order, int uplo, int trans, int n, int k, const(void)* alpha, const(void)* a, int lda, const(void)* beta, void* c, int ldc)
 {
+    if (order != CblasColMajor && order != CblasRowMajor)
+        return;
     if (order == CblasColMajor) syrkCore!(ComplexF, false)(enumUploToChar(uplo), enumTransToChar(trans), n, k, *cast(const(ComplexF)*)alpha, cast(const(ComplexF)*)a, lda, *cast(const(ComplexF)*)beta, cast(ComplexF*)c, ldc);
     else syrkCore!(ComplexF, true)(enumUploToChar(uplo), enumTransToChar(trans), n, k, *cast(const(ComplexF)*)alpha, cast(const(ComplexF)*)a, lda, *cast(const(ComplexF)*)beta, cast(ComplexF*)c, ldc);
 }
 
 extern (C) void cblas_cherk(int order, int uplo, int trans, int n, int k, float alpha, const(void)* a, int lda, float beta, void* c, int ldc)
 {
+    if (order != CblasColMajor && order != CblasRowMajor)
+        return;
     if (order == CblasColMajor) herkCore!(ComplexF, false)(enumUploToChar(uplo), enumTransToChar(trans), n, k, alpha, cast(const(ComplexF)*)a, lda, beta, cast(ComplexF*)c, ldc);
     else herkCore!(ComplexF, true)(enumUploToChar(uplo), enumTransToChar(trans), n, k, alpha, cast(const(ComplexF)*)a, lda, beta, cast(ComplexF*)c, ldc);
 }
 
 extern (C) void cblas_csyr2k(int order, int uplo, int trans, int n, int k, const(void)* alpha, const(void)* a, int lda, const(void)* b, int ldb, const(void)* beta, void* c, int ldc)
 {
+    if (order != CblasColMajor && order != CblasRowMajor)
+        return;
     if (order == CblasColMajor) syr2kCore!(ComplexF, false)(enumUploToChar(uplo), enumTransToChar(trans), n, k, *cast(const(ComplexF)*)alpha, cast(const(ComplexF)*)a, lda, cast(const(ComplexF)*)b, ldb, *cast(const(ComplexF)*)beta, cast(ComplexF*)c, ldc);
     else syr2kCore!(ComplexF, true)(enumUploToChar(uplo), enumTransToChar(trans), n, k, *cast(const(ComplexF)*)alpha, cast(const(ComplexF)*)a, lda, cast(const(ComplexF)*)b, ldb, *cast(const(ComplexF)*)beta, cast(ComplexF*)c, ldc);
 }
 
 extern (C) void cblas_cher2k(int order, int uplo, int trans, int n, int k, const(void)* alpha, const(void)* a, int lda, const(void)* b, int ldb, float beta, void* c, int ldc)
 {
+    if (order != CblasColMajor && order != CblasRowMajor)
+        return;
     if (order == CblasColMajor) her2kCore!(ComplexF, false)(enumUploToChar(uplo), enumTransToChar(trans), n, k, *cast(const(ComplexF)*)alpha, cast(const(ComplexF)*)a, lda, cast(const(ComplexF)*)b, ldb, beta, cast(ComplexF*)c, ldc);
     else her2kCore!(ComplexF, true)(enumUploToChar(uplo), enumTransToChar(trans), n, k, *cast(const(ComplexF)*)alpha, cast(const(ComplexF)*)a, lda, cast(const(ComplexF)*)b, ldb, beta, cast(ComplexF*)c, ldc);
 }
 
 extern (C) void cblas_ctrmm(int order, int side, int uplo, int trans, int diag, int m, int n, const(void)* alpha, const(void)* a, int lda, void* b, int ldb)
 {
+    if (order != CblasColMajor && order != CblasRowMajor)
+        return;
     if (order == CblasColMajor) trmmCore!(ComplexF, false)(enumSideToChar(side), enumUploToChar(uplo), enumTransToChar(trans), enumDiagToChar(diag), m, n, *cast(const(ComplexF)*)alpha, cast(const(ComplexF)*)a, lda, cast(ComplexF*)b, ldb);
     else trmmCore!(ComplexF, true)(enumSideToChar(side), enumUploToChar(uplo), enumTransToChar(trans), enumDiagToChar(diag), m, n, *cast(const(ComplexF)*)alpha, cast(const(ComplexF)*)a, lda, cast(ComplexF*)b, ldb);
 }
 
 extern (C) void cblas_ctrsm(int order, int side, int uplo, int trans, int diag, int m, int n, const(void)* alpha, const(void)* a, int lda, void* b, int ldb)
 {
+    if (order != CblasColMajor && order != CblasRowMajor)
+        return;
     if (order == CblasColMajor) trsmCore!(ComplexF, false)(enumSideToChar(side), enumUploToChar(uplo), enumTransToChar(trans), enumDiagToChar(diag), m, n, *cast(const(ComplexF)*)alpha, cast(const(ComplexF)*)a, lda, cast(ComplexF*)b, ldb);
     else trsmCore!(ComplexF, true)(enumSideToChar(side), enumUploToChar(uplo), enumTransToChar(trans), enumDiagToChar(diag), m, n, *cast(const(ComplexF)*)alpha, cast(const(ComplexF)*)a, lda, cast(ComplexF*)b, ldb);
 }
 
 extern (C) void cblas_zgemm(int order, int transa, int transb, int m, int n, int k, const(void)* alpha, const(void)* a, int lda, const(void)* b, int ldb, const(void)* beta, void* c, int ldc)
 {
+    if (order != CblasColMajor && order != CblasRowMajor)
+        return;
     if (order == CblasColMajor) gemmCore!(ComplexD, false)(enumTransToChar(transa), enumTransToChar(transb), m, n, k, *cast(const(ComplexD)*)alpha, cast(const(ComplexD)*)a, lda, cast(const(ComplexD)*)b, ldb, *cast(const(ComplexD)*)beta, cast(ComplexD*)c, ldc);
     else gemmCore!(ComplexD, true)(enumTransToChar(transa), enumTransToChar(transb), m, n, k, *cast(const(ComplexD)*)alpha, cast(const(ComplexD)*)a, lda, cast(const(ComplexD)*)b, ldb, *cast(const(ComplexD)*)beta, cast(ComplexD*)c, ldc);
 }
 
 extern (C) void cblas_zsymm(int order, int side, int uplo, int m, int n, const(void)* alpha, const(void)* a, int lda, const(void)* b, int ldb, const(void)* beta, void* c, int ldc)
 {
+    if (order != CblasColMajor && order != CblasRowMajor)
+        return;
     if (order == CblasColMajor) symmCore!(ComplexD, false)(enumSideToChar(side), enumUploToChar(uplo), m, n, *cast(const(ComplexD)*)alpha, cast(const(ComplexD)*)a, lda, cast(const(ComplexD)*)b, ldb, *cast(const(ComplexD)*)beta, cast(ComplexD*)c, ldc);
     else symmCore!(ComplexD, true)(enumSideToChar(side), enumUploToChar(uplo), m, n, *cast(const(ComplexD)*)alpha, cast(const(ComplexD)*)a, lda, cast(const(ComplexD)*)b, ldb, *cast(const(ComplexD)*)beta, cast(ComplexD*)c, ldc);
 }
 
 extern (C) void cblas_zhemm(int order, int side, int uplo, int m, int n, const(void)* alpha, const(void)* a, int lda, const(void)* b, int ldb, const(void)* beta, void* c, int ldc)
 {
+    if (order != CblasColMajor && order != CblasRowMajor)
+        return;
     if (order == CblasColMajor) hemmCore!(ComplexD, false)(enumSideToChar(side), enumUploToChar(uplo), m, n, *cast(const(ComplexD)*)alpha, cast(const(ComplexD)*)a, lda, cast(const(ComplexD)*)b, ldb, *cast(const(ComplexD)*)beta, cast(ComplexD*)c, ldc);
     else hemmCore!(ComplexD, true)(enumSideToChar(side), enumUploToChar(uplo), m, n, *cast(const(ComplexD)*)alpha, cast(const(ComplexD)*)a, lda, cast(const(ComplexD)*)b, ldb, *cast(const(ComplexD)*)beta, cast(ComplexD*)c, ldc);
 }
 
 extern (C) void cblas_zsyrk(int order, int uplo, int trans, int n, int k, const(void)* alpha, const(void)* a, int lda, const(void)* beta, void* c, int ldc)
 {
+    if (order != CblasColMajor && order != CblasRowMajor)
+        return;
     if (order == CblasColMajor) syrkCore!(ComplexD, false)(enumUploToChar(uplo), enumTransToChar(trans), n, k, *cast(const(ComplexD)*)alpha, cast(const(ComplexD)*)a, lda, *cast(const(ComplexD)*)beta, cast(ComplexD*)c, ldc);
     else syrkCore!(ComplexD, true)(enumUploToChar(uplo), enumTransToChar(trans), n, k, *cast(const(ComplexD)*)alpha, cast(const(ComplexD)*)a, lda, *cast(const(ComplexD)*)beta, cast(ComplexD*)c, ldc);
 }
 
 extern (C) void cblas_zherk(int order, int uplo, int trans, int n, int k, double alpha, const(void)* a, int lda, double beta, void* c, int ldc)
 {
+    if (order != CblasColMajor && order != CblasRowMajor)
+        return;
     if (order == CblasColMajor) herkCore!(ComplexD, false)(enumUploToChar(uplo), enumTransToChar(trans), n, k, alpha, cast(const(ComplexD)*)a, lda, beta, cast(ComplexD*)c, ldc);
     else herkCore!(ComplexD, true)(enumUploToChar(uplo), enumTransToChar(trans), n, k, alpha, cast(const(ComplexD)*)a, lda, beta, cast(ComplexD*)c, ldc);
 }
 
 extern (C) void cblas_zsyr2k(int order, int uplo, int trans, int n, int k, const(void)* alpha, const(void)* a, int lda, const(void)* b, int ldb, const(void)* beta, void* c, int ldc)
 {
+    if (order != CblasColMajor && order != CblasRowMajor)
+        return;
     if (order == CblasColMajor) syr2kCore!(ComplexD, false)(enumUploToChar(uplo), enumTransToChar(trans), n, k, *cast(const(ComplexD)*)alpha, cast(const(ComplexD)*)a, lda, cast(const(ComplexD)*)b, ldb, *cast(const(ComplexD)*)beta, cast(ComplexD*)c, ldc);
     else syr2kCore!(ComplexD, true)(enumUploToChar(uplo), enumTransToChar(trans), n, k, *cast(const(ComplexD)*)alpha, cast(const(ComplexD)*)a, lda, cast(const(ComplexD)*)b, ldb, *cast(const(ComplexD)*)beta, cast(ComplexD*)c, ldc);
 }
 
 extern (C) void cblas_zher2k(int order, int uplo, int trans, int n, int k, const(void)* alpha, const(void)* a, int lda, const(void)* b, int ldb, double beta, void* c, int ldc)
 {
+    if (order != CblasColMajor && order != CblasRowMajor)
+        return;
     if (order == CblasColMajor) her2kCore!(ComplexD, false)(enumUploToChar(uplo), enumTransToChar(trans), n, k, *cast(const(ComplexD)*)alpha, cast(const(ComplexD)*)a, lda, cast(const(ComplexD)*)b, ldb, beta, cast(ComplexD*)c, ldc);
     else her2kCore!(ComplexD, true)(enumUploToChar(uplo), enumTransToChar(trans), n, k, *cast(const(ComplexD)*)alpha, cast(const(ComplexD)*)a, lda, cast(const(ComplexD)*)b, ldb, beta, cast(ComplexD*)c, ldc);
 }
 
 extern (C) void cblas_ztrmm(int order, int side, int uplo, int trans, int diag, int m, int n, const(void)* alpha, const(void)* a, int lda, void* b, int ldb)
 {
+    if (order != CblasColMajor && order != CblasRowMajor)
+        return;
     if (order == CblasColMajor) trmmCore!(ComplexD, false)(enumSideToChar(side), enumUploToChar(uplo), enumTransToChar(trans), enumDiagToChar(diag), m, n, *cast(const(ComplexD)*)alpha, cast(const(ComplexD)*)a, lda, cast(ComplexD*)b, ldb);
     else trmmCore!(ComplexD, true)(enumSideToChar(side), enumUploToChar(uplo), enumTransToChar(trans), enumDiagToChar(diag), m, n, *cast(const(ComplexD)*)alpha, cast(const(ComplexD)*)a, lda, cast(ComplexD*)b, ldb);
 }
 
 extern (C) void cblas_ztrsm(int order, int side, int uplo, int trans, int diag, int m, int n, const(void)* alpha, const(void)* a, int lda, void* b, int ldb)
 {
+    if (order != CblasColMajor && order != CblasRowMajor)
+        return;
     if (order == CblasColMajor) trsmCore!(ComplexD, false)(enumSideToChar(side), enumUploToChar(uplo), enumTransToChar(trans), enumDiagToChar(diag), m, n, *cast(const(ComplexD)*)alpha, cast(const(ComplexD)*)a, lda, cast(ComplexD*)b, ldb);
     else trsmCore!(ComplexD, true)(enumSideToChar(side), enumUploToChar(uplo), enumTransToChar(trans), enumDiagToChar(diag), m, n, *cast(const(ComplexD)*)alpha, cast(const(ComplexD)*)a, lda, cast(ComplexD*)b, ldb);
 }
