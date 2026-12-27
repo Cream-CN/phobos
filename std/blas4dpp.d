@@ -411,3 +411,56 @@ private void symmCore(T, bool RM)(char side, char uplo, int m, int n,
     }
 }
 
+private void hemmCore(T, bool RM)(char side, char uplo, int m, int n,
+                                  T alpha, const(T)* A, int lda,
+                                  const(T)* B, int ldb,
+                                  T beta, T* C, int ldc)
+{
+    const sd = blasUpper(side);
+    const ul = blasUpper(uplo);
+    if (sd == 'L')
+    {
+        foreach (j; 0 .. n)
+        {
+            foreach (i; 0 .. m)
+            {
+                T sum = zeroT!T();
+                foreach (p; 0 .. m)
+                {
+                    T av = hermGet!(T, RM)(A, lda, ul, i, p);
+                    T bv = B[matIndex(RM, ldb, p, j)];
+                    sum = addT(sum, mulT(av, bv));
+                }
+                const ci = matIndex(RM, ldc, i, j);
+                T scaled = mulT(alpha, sum);
+                if (isZeroT(beta))
+                    C[ci] = scaled;
+                else
+                    C[ci] = addT(scaled, mulT(beta, C[ci]));
+            }
+        }
+    }
+    else
+    {
+        foreach (j; 0 .. n)
+        {
+            foreach (i; 0 .. m)
+            {
+                T sum = zeroT!T();
+                foreach (p; 0 .. n)
+                {
+                    T bv = B[matIndex(RM, ldb, i, p)];
+                    T av = hermGet!(T, RM)(A, lda, ul, p, j);
+                    sum = addT(sum, mulT(bv, av));
+                }
+                const ci = matIndex(RM, ldc, i, j);
+                T scaled = mulT(alpha, sum);
+                if (isZeroT(beta))
+                    C[ci] = scaled;
+                else
+                    C[ci] = addT(scaled, mulT(beta, C[ci]));
+            }
+        }
+    }
+}
+
