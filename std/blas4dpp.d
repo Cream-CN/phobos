@@ -648,3 +648,100 @@ private void trmmCore(T, bool RM)(char side, char uplo, char trans, char diag,
     }
 }
 
+private void trsmCore(T, bool RM)(char side, char uplo, char trans, char diag,
+                                  int m, int n, T alpha,
+                                  const(T)* A, int lda, T* B, int ldb)
+{
+    const sd = blasUpper(side);
+    const ul = blasUpper(uplo);
+    const tr = blasUpper(trans);
+    const dg = blasUpper(diag);
+    const bool lower = (ul == 'L') ^ (tr != 'N');
+
+    if (isZeroT(alpha))
+    {
+        foreach (j; 0 .. n)
+            foreach (i; 0 .. m)
+                B[matIndex(RM, ldb, i, j)] = zeroT!T();
+        return;
+    }
+
+    if (sd == 'L')
+    {
+        T[] x = new T[m];
+        foreach (j; 0 .. n)
+        {
+            foreach (i; 0 .. m)
+                x[i] = mulT(alpha, B[matIndex(RM, ldb, i, j)]);
+
+            if (lower)
+            {
+                foreach (i; 0 .. m)
+                {
+                    T sum = x[i];
+                    foreach (p; 0 .. i)
+                        sum = subT(sum, mulT(triGet!(T, RM)(A, lda, ul, tr, dg, i, p), x[p]));
+                    T dv = triGet!(T, RM)(A, lda, ul, tr, dg, i, i);
+                    x[i] = divT(sum, dv);
+                }
+            }
+            else
+            {
+                for (int i = m; i-- > 0;)
+                {
+                    T sum = x[i];
+                    foreach (p; i + 1 .. m)
+                        sum = subT(sum, mulT(triGet!(T, RM)(A, lda, ul, tr, dg, i, p), x[p]));
+                    T dv = triGet!(T, RM)(A, lda, ul, tr, dg, i, i);
+                    x[i] = divT(sum, dv);
+                }
+            }
+
+            foreach (i; 0 .. m)
+                B[matIndex(RM, ldb, i, j)] = x[i];
+        }
+    }
+    else
+    {
+        T[] x = new T[n];
+        foreach (i; 0 .. m)
+        {
+            foreach (j; 0 .. n)
+                x[j] = mulT(alpha, B[matIndex(RM, ldb, i, j)]);
+
+            if (lower)
+            {
+                // op(A) is lower triangular: solve X*op(A) = rhs from right to left.
+                for (int j = n; j-- > 0;)
+                {
+                    T sum = x[j];
+                    foreach (p; j + 1 .. n)
+                        sum = subT(sum, mulT(x[p], triGet!(T, RM)(A, lda, ul, tr, dg, p, j)));
+                    T dv = triGet!(T, RM)(A, lda, ul, tr, dg, j, j);
+                    x[j] = divT(sum, dv);
+                }
+            }
+            else
+            {
+                // op(A) is upper triangular: solve from left to right.
+                foreach (j; 0 .. n)
+                {
+                    T sum = x[j];
+                    foreach (p; 0 .. j)
+                        sum = subT(sum, mulT(x[p], triGet!(T, RM)(A, lda, ul, tr, dg, p, j)));
+                    T dv = triGet!(T, RM)(A, lda, ul, tr, dg, j, j);
+                    x[j] = divT(sum, dv);
+                }
+            }
+
+            foreach (j; 0 .. n)
+                B[matIndex(RM, ldb, i, j)] = x[j];
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// D-friendly typed entry points (strongly typed, layout selectable)
+// ---------------------------------------------------------------------------
+
+/// D-friendly Level-3 operation selector.
