@@ -2709,3 +2709,177 @@ private Expr parseDecimalLiteral(string text, size_t pos)
     return rationalNode(n, scale);
 }
 
+private struct Parser
+{
+    Token[] toks;
+    size_t pos;
+
+    Token peek(size_t offset = 0)
+    {
+        size_t i = pos + offset;
+        if (i >= toks.length)
+            return toks[$ - 1];
+        return toks[i];
+    }
+
+    Token take()
+    {
+        Token t = peek();
+        if (pos < toks.length)
+            ++pos;
+        return t;
+    }
+
+    bool match(TokType t)
+    {
+        if (peek().type == t)
+        {
+            ++pos;
+            return true;
+        }
+        return false;
+    }
+
+    Expr parseExpr()
+    {
+        Expr left = parseTerm();
+        while (peek().type == TokType.plus || peek().type == TokType.minus)
+        {
+            TokType t = take().type;
+            Expr right = parseTerm();
+            left = t == TokType.plus ? addImpl([left, right]) : addImpl([left, negExpr(right)]);
+        }
+        return left;
+    }
+
+    bool startsImplicitFactor()
+    {
+        TokType t = peek().type;
+        return t == TokType.number || t == TokType.ident || t == TokType.lparen;
+    }
+
+    Expr parseTerm()
+    {
+        Expr left = parseUnary();
+        while (true)
+        {
+            if (match(TokType.star))
+            {
+                left = mulImpl([left, parseUnary()]);
+            }
+            else if (match(TokType.slash))
+            {
+                left = mulImpl([left, powerImpl(parseUnary(), integerNode(-1))]);
+            }
+            else if (startsImplicitFactor())
+            {
+                left = mulImpl([left, parseUnary()]);
+            }
+            else
+            {
+                break;
+            }
+        }
+        return left;
+    }
+
+    Expr parseUnary()
+    {
+        if (match(TokType.plus))
+            return parseUnary();
+        if (match(TokType.minus))
+            return negExpr(parseUnary());
+        return parsePower();
+    }
+
+    Expr parsePower()
+    {
+        Expr base = parsePrimary();
+        if (match(TokType.pow))
+        {
+            Expr exponent = parseUnary();
+            return powerImpl(base, exponent);
+        }
+        return base;
+    }
+
+    Expr parsePrimary()
+    {
+        Token t = peek();
+        if (t.type == TokType.number)
+        {
+            take();
+            return parseDecimalLiteral(t.text, t.pos);
+        }
+        if (t.type == TokType.ident)
+        {
+            take();
+            if (match(TokType.lparen))
+            {
+                Expr[] args;
+                if (peek().type != TokType.rparen)
+                {
+                    while (true)
+                    {
+                        args ~= parseExpr();
+                        if (!match(TokType.comma))
+                            break;
+                    }
+                }
+                if (!match(TokType.rparen))
+                    throw new SympyException("expected `)` after function arguments");
+
+                if (t.text == "Rational")
+                {
+                    if (args.length != 2)
+                        throw new SympyException("Rational expects two arguments");
+                    Bigint4dpp n, d;
+                    if (!asIntegerValue(args[0], n) || !asIntegerValue(args[1], d))
+                        throw new SympyException("Rational arguments must be integers");
+                    return rationalNode(n, d);
+                }
+                if ((t.text == "sqrt" || t.text == "sin" || t.text == "cos" ||
+                     t.text == "tan" || t.text == "exp" || t.text == "log" ||
+                     t.text == "ln" || t.text == "abs") && args.length != 1)
+                    throw new SympyException(t.text ~ " expects one argument");
+                if (args.length == 1)
+                    return functionImpl(t.text, args[0]);
+                if (args.length == 0)
+                    throw new SympyException("function call requires an argument");
+                auto e = makeNode(Kind.func);
+                e.name = t.text;
+                e.args = args;
+                return e;
+            }
+            if (t.text == "pi")
+                return constantNode("pi");
+            if (t.text == "E")
+                return constantNode("E");
+            if (t.text == "I")
+                return constantNode("I");
+            return symbolNode(t.text);
+        }
+        if (match(TokType.lparen))
+        {
+            Expr inner = parseExpr();
+            if (!match(TokType.rparen))
+                throw new SympyException("expected `)`");
+            return inner;
+        }
+        throw new SympyException("unexpected token `" ~ t.text ~ "`");
+    }
+}
+
+/// Parse a SymPy-like expression (`2*x**2 + sin(x) - 1/2`, `sqrt(2)`, ...).
+Expr parse(string text)
+{
+    Parser p;
+    p.toks = tokenize(text);
+    p.pos = 0;
+    Expr e = p.parseExpr();
+    if (p.peek().type != TokType.end)
+        throw new SympyException("unexpected token `" ~ p.peek().text ~ "` at position " ~ longToString(cast(long) p.peek().pos));
+    return e;
+}
+
+//===----------------------------------------------------------------------===//
