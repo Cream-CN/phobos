@@ -172,3 +172,89 @@ sp4d_expr *sp4d_neg(const sp4d_expr *a) {
         SP4D_CATCH_ALL_RETURN(nullptr)                                         \
     }
 
+SP4D_UNARY(sp4d_expand, expand)
+SP4D_UNARY(sp4d_factor, factor)
+SP4D_UNARY(sp4d_simplify, simplify)
+SP4D_UNARY(sp4d_cancel, cancel)
+
+#undef SP4D_UNARY
+
+sp4d_expr *sp4d_diff(const sp4d_expr *expr, const sp4d_expr *symbol,
+                     unsigned order) {
+    clearError();
+    const auto *pe = unwrap(expr);
+    const auto *ps = unwrap(symbol);
+    if (!pe || !ps)
+        return nullptr;
+    try {
+        return wrap(sympy4dpp::diff(*pe, *ps, static_cast<int>(order)));
+    }
+    SP4D_CATCH_ALL_RETURN(nullptr)
+}
+
+sp4d_expr *sp4d_integrate(const sp4d_expr *expr, const sp4d_expr *symbol) {
+    clearError();
+    const auto *pe = unwrap(expr);
+    const auto *ps = unwrap(symbol);
+    if (!pe || !ps)
+        return nullptr;
+    try {
+        return wrap(sympy4dpp::integrate(*pe, *ps));
+    }
+    SP4D_CATCH_ALL_RETURN(nullptr)
+}
+
+sp4d_expr *sp4d_subs(const sp4d_expr *expr, const sp4d_expr *symbol,
+                     const sp4d_expr *value) {
+    clearError();
+    const auto *pe = unwrap(expr);
+    const auto *ps = unwrap(symbol);
+    const auto *pv = unwrap(value);
+    if (!pe || !ps || !pv)
+        return nullptr;
+    try {
+        return wrap(sympy4dpp::subs(*pe, *ps, *pv));
+    }
+    SP4D_CATCH_ALL_RETURN(nullptr)
+}
+
+int sp4d_solve(const sp4d_expr *expr, const sp4d_expr *symbol,
+               sp4d_expr_list *out) {
+    clearError();
+    if (!out) {
+        setError("null output list");
+        return 1;
+    }
+    out->items = nullptr;
+    out->count = 0;
+    const auto *pe = unwrap(expr);
+    const auto *ps = unwrap(symbol);
+    if (!pe || !ps)
+        return 1;
+    try {
+        std::vector<sympy4dpp::ExprPtr> roots = sympy4dpp::solve(*pe, *ps);
+        if (roots.empty()) {
+            out->items = nullptr;
+            out->count = 0;
+            return 0;
+        }
+        sp4d_expr **items = new sp4d_expr *[roots.size()];
+        for (std::size_t i = 0; i < roots.size(); ++i)
+            items[i] = new sp4d_expr{roots[i]};
+        out->items = items;
+        out->count = roots.size();
+        return 0;
+    }
+    SP4D_CATCH_ALL_RETURN(1)
+}
+
+void sp4d_expr_list_free(sp4d_expr_list *out) {
+    if (!out)
+        return;
+    for (std::size_t i = 0; i < out->count; ++i)
+        delete out->items[i];
+    delete[] out->items;
+    out->items = nullptr;
+    out->count = 0;
+}
+
