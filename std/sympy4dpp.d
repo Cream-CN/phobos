@@ -2883,3 +2883,94 @@ Expr parse(string text)
 }
 
 //===----------------------------------------------------------------------===//
+// Expansion
+//===----------------------------------------------------------------------===//
+
+private Expr expandProduct(Expr a, Expr b)
+{
+    if ((isIntegerExpr(a) && a.num.isZero()) || (isIntegerExpr(b) && b.num.isZero()))
+        return integerNode(0);
+    Expr[] aTerms = a.kind == Kind.add ? a.args : [a];
+    Expr[] bTerms = b.kind == Kind.add ? b.args : [b];
+    Expr[] outv;
+    foreach (x; aTerms)
+        foreach (y; bTerms)
+            outv ~= mulImpl([x, y]);
+    return addImpl(outv);
+}
+
+private Expr expandIntegerPower(Expr base, ulong n)
+{
+    Expr result = integerNode(1);
+    Expr power = base;
+    while (n != 0)
+    {
+        if (n & 1UL)
+            result = expandProduct(result, power);
+        n >>= 1UL;
+        if (n != 0)
+            power = expandProduct(power, power);
+    }
+    return result;
+}
+
+private Expr expandImpl(Expr e)
+{
+    if (e is null)
+        return e;
+    switch (e.kind)
+    {
+        case Kind.integer:
+        case Kind.rational:
+        case Kind.symbol:
+        case Kind.constant:
+            return e;
+        case Kind.add:
+        {
+            Expr[] outv;
+            foreach (a; e.args)
+                outv ~= expandImpl(a);
+            return addImpl(outv);
+        }
+        case Kind.mul:
+        {
+            Expr acc = integerNode(1);
+            foreach (f; e.args)
+                acc = expandProduct(acc, expandImpl(f));
+            return acc;
+        }
+        case Kind.pow:
+        {
+            Expr base = expandImpl(e.args[0]);
+            Expr exponent = e.args[1];
+            Bigint4dpp n;
+            if (asIntegerValue(exponent, n) && !n.isNegative() && base.kind == Kind.add)
+            {
+                if (n.bitLength() > 13)
+                    throw new SympyException("power too large to expand");
+                return expandIntegerPower(base, n.toUlong());
+            }
+            return powerImpl(base, expandImpl(exponent));
+        }
+        case Kind.func:
+        {
+            Expr[] args;
+            foreach (a; e.args)
+                args ~= expandImpl(a);
+            if (args.length == 1)
+                return functionImpl(e.name, args[0]);
+            auto outv = makeNode(Kind.func);
+            outv.name = e.name;
+            outv.args = args;
+            return outv;
+        }
+        default:
+            return e;
+    }
+    return e;
+}
+
+/// Expand products and positive integer powers of sums.
+Expr expand(Expr e) { return expandImpl(e); }
+
+//===----------------------------------------------------------------------===//
