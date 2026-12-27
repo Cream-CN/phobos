@@ -7,8 +7,10 @@
  * even. Precision is per value and can be changed with `setPrecision`.
  *
  * Supports addition, subtraction, multiplication, division, square root,
- * integer powers, comparisons, exact decimal parsing and decimal formatting,
- * plus IEEE-style zero / infinity / NaN values.
+ * integer and real powers, comparisons, exact decimal parsing and decimal
+ * formatting, elementary transcendental functions (`exp`, `ln`, `log`,
+ * `log10`, `log2`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `sinh`,
+ * `cosh`, `tanh`), plus IEEE-style zero / infinity / NaN values.
  */
 module std.realinf;
 
@@ -136,6 +138,21 @@ struct RealInf
         r.prec = precisionBits < 2 ? 2 : precisionBits;
         r.kind = Kind.nan;
         return r;
+    }
+
+    /// pi rounded to `precisionBits` bits.
+    static RealInf pi(size_t precisionBits = 256) pure nothrow @safe
+    {
+        size_t p = precisionBits < 2 ? 2 : precisionBits;
+        RealInf r = piAt(p + 32);
+        r.setPrecision(p);
+        return r;
+    }
+
+    /// Euler's number e rounded to `precisionBits` bits.
+    static RealInf e(size_t precisionBits = 256) pure nothrow @safe
+    {
+        return fromLong(1, precisionBits).expInternal();
     }
 
     static RealInf fromBigint(Bigint4dpp x, size_t precisionBits = 256) pure nothrow @safe
@@ -653,6 +670,684 @@ struct RealInf
         return result;
     }
 
+    // ---- elementary transcendental functions -------------------------
+
+    /// Returns true when `a` is negligible relative to `b` at `bits` precision.
+    private static bool transIsTiny(const ref RealInf a, const ref RealInf b, size_t bits) pure nothrow @safe
+    {
+        if (a.isZero())
+            return true;
+        if (a.kind != Kind.finite || b.kind != Kind.finite || b.isZero())
+            return false;
+        long topA = cast(long) a.mant.bitLength() - 1 + a.binaryExp;
+        long topB = cast(long) b.mant.bitLength() - 1 + b.binaryExp;
+        return topA < topB - cast(long) bits - 4;
+    }
+
+    /// atan(1/n) by its alternating Maclaurin series.
+    private static RealInf atanReciprocal(long n, size_t wp) pure nothrow @safe
+    {
+        RealInf one = fromLong(1, wp);
+        RealInf x = one / fromLong(n, wp);
+        RealInf x2 = x * x;
+        RealInf pow = x;
+        RealInf sum = x;
+        for (size_t k = 1; k < 1_000_000; ++k)
+        {
+            pow = pow * x2;
+            RealInf term = pow / fromLong(cast(long)(2 * k + 1), wp);
+            if (k & 1)
+                term = term.negated();
+            sum = sum + term;
+            if (transIsTiny(term, sum, wp))
+                break;
+        }
+        return sum;
+    }
+
+    /// ln(2) = 2 * atanh(1/3) = 2 * sum_{k>=0} (1/3)^(2k+1)/(2k+1).
+    private static RealInf ln2At(size_t wp) pure nothrow @safe
+    {
+        RealInf one = fromLong(1, wp);
+        RealInf x = one / fromLong(3, wp);
+        RealInf x2 = x * x;
+        RealInf pow = x;
+        RealInf sum = x;
+        for (size_t k = 1; k < 1_000_000; ++k)
+        {
+            pow = pow * x2;
+            RealInf term = pow / fromLong(cast(long)(2 * k + 1), wp);
+            sum = sum + term;
+            if (transIsTiny(term, sum, wp))
+                break;
+        }
+        return sum * fromLong(2, wp);
+    }
+
+    /// pi by Machin's formula: pi = 16 atan(1/5) - 4 atan(1/239).
+    private static RealInf piAt(size_t wp) pure nothrow @safe
+    {
+        RealInf a = atanReciprocal(5, wp) * fromLong(16, wp);
+        RealInf b = atanReciprocal(239, wp) * fromLong(4, wp);
+        return a - b;
+    }
+
+    /// Rounds a finite RealInf to the nearest long (ties away from zero).
+    private static bool roundToLong(const ref RealInf v, out long result) pure nothrow @safe
+    {
+        result = 0;
+        if (v.kind != Kind.finite)
+            return false;
+        if (v.isZero())
+            return true;
+        bool negative = v.neg;
+        RealInf a = v.absOp();
+        RealInf half = fromLong(1, a.prec);
+        half.binaryExp = -1;
+        a = a + half;
+        if (a.kind != Kind.finite)
+            return false;
+        long top = cast(long) a.mant.bitLength() - 1 + a.binaryExp;
+        if (top > 62)
+            return false;
+        if (top < 0)
+            return true;
+        Bigint4dpp t = Bigint4dpp.copyOf(a.mant);
+        if (a.binaryExp >= 0)
+            t.mul2Exp(cast(size_t) a.binaryExp);
+        else
+            t.tdivQ2Exp(cast(size_t)(-a.binaryExp));
+        ulong mag = t.toUlong();
+        result = negative ? -cast(long) mag : cast(long) mag;
+        return true;
+    }
+
+    /// True when this finite value is an exact integer representable in a long.
+    private static bool integralLong(const ref RealInf v, out long result) pure nothrow @safe
+    {
+        result = 0;
+        if (v.kind != Kind.finite || v.isZero())
+            return v.kind == Kind.finite;
+        if (v.binaryExp < 0)
+        {
+            size_t fracBits = cast(size_t)(-v.binaryExp);
+            if (v.mant.hasLowBits(fracBits))
+                return false;
+        }
+        long top = cast(long) v.mant.bitLength() - 1 + v.binaryExp;
+        if (top > 62)
+            return false;
+        Bigint4dpp t = Bigint4dpp.copyOf(v.mant);
+        if (v.binaryExp >= 0)
+            t.mul2Exp(cast(size_t) v.binaryExp);
+        else
+            t.tdivQ2Exp(cast(size_t)(-v.binaryExp));
+        ulong mag = t.toUlong();
+        result = v.neg ? -cast(long) mag : cast(long) mag;
+        return true;
+    }
+
+    /// e^x rounded to the current precision.
+    RealInf exp() const pure nothrow @safe
+    {
+        return expInternal();
+    }
+
+    private RealInf expInternal() const pure nothrow @safe
+    {
+        if (kind == Kind.nan)
+            return nan(prec);
+        if (kind == Kind.infinity)
+            return neg ? zero(prec) : infinity(false, prec);
+        if (isZero())
+            return fromLong(1, prec);
+
+        size_t wp = prec + 48 + prec / 16;
+        long top = cast(long) mant.bitLength() - 1 + binaryExp;
+        if (top > 62)
+            return neg ? zero(prec) : infinity(false, prec);
+        size_t extra = top > 0 ? cast(size_t) top : 0;
+        size_t cp = wp + extra + 8;
+
+        RealInf ln2 = ln2At(cp);
+        RealInf q = this / ln2;
+        long kk;
+        if (!roundToLong(q, kk))
+            return neg ? zero(prec) : infinity(false, prec);
+        if (kk > 4_000_000_000_000_000_000L)
+            return infinity(false, prec);
+        if (kk < -4_000_000_000_000_000_000L)
+            return zero(prec);
+
+        RealInf r = this - (RealInf.fromLong(kk, cp) * ln2);
+        r.setPrecision(wp);
+
+        RealInf sum = fromLong(1, wp);
+        RealInf term = sum;
+        for (size_t n = 1; n < 100_000; ++n)
+        {
+            term = (term * r) / fromLong(cast(long) n, wp);
+            sum = sum + term;
+            if (transIsTiny(term, sum, wp))
+                break;
+        }
+        RealInf scale = fromLong(1, wp);
+        scale.binaryExp = kk;
+        RealInf res = sum * scale;
+        res.setPrecision(prec);
+        return res;
+    }
+
+    /// Natural logarithm rounded to the current precision.
+    RealInf ln() const pure nothrow @safe
+    {
+        if (kind == Kind.nan)
+            return nan(prec);
+        if (kind == Kind.infinity)
+            return neg ? nan(prec) : infinity(false, prec);
+        if (isZero())
+            return infinity(true, prec);
+        if (neg)
+            return nan(prec);
+        if (mant.bitLength() == 1 && binaryExp == 0)
+            return zero(prec);
+
+        size_t wp = prec + 48 + prec / 16;
+        long top = cast(long) mant.bitLength() - 1 + binaryExp;
+        RealInf m = this;
+        m.binaryExp = binaryExp - top;
+        m.prec = wp;
+        RealInf one = fromLong(1, wp);
+        RealInf two = fromLong(2, wp);
+        if ((m * m).cmp(two) > 0)
+        {
+            m.binaryExp -= 1;
+            top += 1;
+        }
+        m.setPrecision(wp);
+
+        RealInf z = (m - one) / (m + one);
+        RealInf z2 = z * z;
+        RealInf pow = z;
+        RealInf sum = z;
+        for (size_t k = 1; k < 1_000_000; ++k)
+        {
+            pow = pow * z2;
+            RealInf term = pow / fromLong(cast(long)(2 * k + 1), wp);
+            sum = sum + term;
+            if (transIsTiny(term, sum, wp))
+                break;
+        }
+        RealInf lnm = sum * two;
+        if (top == 0)
+        {
+            lnm.setPrecision(prec);
+            return lnm;
+        }
+        size_t cp = wp + 72;
+        RealInf ln2 = ln2At(cp);
+        RealInf res = RealInf.fromLong(top, cp) * ln2 + lnm;
+        res.setPrecision(prec);
+        return res;
+    }
+
+    /// Logarithm with base 10.
+    RealInf log10() const pure nothrow @safe
+    {
+        if (kind == Kind.nan)
+            return nan(prec);
+        if (kind == Kind.infinity)
+            return neg ? nan(prec) : infinity(false, prec);
+        if (isZero())
+            return infinity(true, prec);
+        if (neg)
+            return nan(prec);
+        size_t wp = prec + 48 + prec / 16;
+        RealInf xw = this;
+        xw.prec = wp;
+        RealInf lnx = xw.ln();
+        RealInf ln10 = fromLong(10, wp).ln();
+        RealInf res = lnx / ln10;
+        res.setPrecision(prec);
+        return res;
+    }
+
+    /// Logarithm with base 2.
+    RealInf log2() const pure nothrow @safe
+    {
+        if (kind == Kind.nan)
+            return nan(prec);
+        if (kind == Kind.infinity)
+            return neg ? nan(prec) : infinity(false, prec);
+        if (isZero())
+            return infinity(true, prec);
+        if (neg)
+            return nan(prec);
+        size_t wp = prec + 48 + prec / 16;
+        RealInf xw = this;
+        xw.prec = wp;
+        RealInf lnx = xw.ln();
+        RealInf ln2 = ln2At(wp + 72);
+        RealInf res = lnx / ln2;
+        res.setPrecision(prec);
+        return res;
+    }
+
+    /// Alias for `ln()`.
+    RealInf log() const pure nothrow @safe
+    {
+        return ln();
+    }
+
+    /// Computes sin(x) and cos(x) at working precision `wp` with argument reduction.
+    private void sincosAt(size_t wp, out RealInf s, out RealInf c) const pure nothrow @safe
+    {
+        if (kind == Kind.nan || kind == Kind.infinity)
+        {
+            s = nan(wp);
+            c = nan(wp);
+            return;
+        }
+        if (isZero())
+        {
+            s = zero(wp);
+            c = fromLong(1, wp);
+            return;
+        }
+        long top = cast(long) mant.bitLength() - 1 + binaryExp;
+        if (top > 62)
+        {
+            // Argument reduction would require pi to more than 2^62 extra bits.
+            s = nan(wp);
+            c = nan(wp);
+            return;
+        }
+        size_t extra = top > 0 ? cast(size_t) top : 0;
+        size_t cp = wp + extra + 16;
+        RealInf pi = piAt(cp);
+        RealInf half = fromLong(1, cp);
+        half.binaryExp = -1;
+        RealInf halfPi = pi * half;
+        RealInf q = this / halfPi;
+        long kk;
+        if (!roundToLong(q, kk))
+        {
+            s = nan(wp);
+            c = nan(wp);
+            return;
+        }
+        RealInf r = this - (RealInf.fromLong(kk, cp) * halfPi);
+        r.setPrecision(wp);
+
+        RealInf r2 = r * r;
+        RealInf sinr = r;
+        RealInf sterm = r;
+        for (size_t n = 1; n < 100_000; ++n)
+        {
+            sterm = (sterm * r2) / fromLong(cast(long)((2 * n) * (2 * n + 1)), wp);
+            sterm = sterm.negated();
+            sinr = sinr + sterm;
+            if (transIsTiny(sterm, sinr, wp))
+                break;
+        }
+        RealInf cosr = fromLong(1, wp);
+        RealInf cterm = cosr;
+        for (size_t n = 1; n < 100_000; ++n)
+        {
+            cterm = (cterm * r2) / fromLong(cast(long)((2 * n - 1) * (2 * n)), wp);
+            cterm = cterm.negated();
+            cosr = cosr + cterm;
+            if (transIsTiny(cterm, cosr, wp))
+                break;
+        }
+        int quad = cast(int)(((kk % 4) + 4) % 4);
+        if (quad == 0)
+        {
+            s = sinr;
+            c = cosr;
+        }
+        else if (quad == 1)
+        {
+            s = cosr;
+            c = sinr.negated();
+        }
+        else if (quad == 2)
+        {
+            s = sinr.negated();
+            c = cosr.negated();
+        }
+        else
+        {
+            s = cosr.negated();
+            c = sinr;
+        }
+    }
+
+    /// Sine of an angle in radians.
+    RealInf sin() const pure nothrow @safe
+    {
+        if (kind == Kind.nan || kind == Kind.infinity)
+            return nan(prec);
+        if (isZero())
+            return zero(prec);
+        size_t wp = prec + 48 + prec / 16;
+        RealInf s, c;
+        sincosAt(wp, s, c);
+        s.setPrecision(prec);
+        return s;
+    }
+
+    /// Cosine of an angle in radians.
+    RealInf cos() const pure nothrow @safe
+    {
+        if (kind == Kind.nan || kind == Kind.infinity)
+            return nan(prec);
+        if (isZero())
+            return fromLong(1, prec);
+        size_t wp = prec + 48 + prec / 16;
+        RealInf s, c;
+        sincosAt(wp, s, c);
+        c.setPrecision(prec);
+        return c;
+    }
+
+    /// Tangent of an angle in radians.
+    RealInf tan() const pure nothrow @safe
+    {
+        if (kind == Kind.nan || kind == Kind.infinity)
+            return nan(prec);
+        if (isZero())
+            return zero(prec);
+        size_t wp = prec + 48 + prec / 16;
+        RealInf s, c;
+        sincosAt(wp, s, c);
+        RealInf res = s / c;
+        res.setPrecision(prec);
+        return res;
+    }
+
+    /// Arctangent in radians, result in (-pi/2, pi/2).
+    RealInf atan() const pure nothrow @safe
+    {
+        if (kind == Kind.nan)
+            return nan(prec);
+        if (isZero())
+            return zero(prec);
+        size_t wp = prec + 48 + prec / 16;
+        if (kind == Kind.infinity)
+        {
+            size_t cp = wp + 72;
+            RealInf halfPi = piAt(cp) / fromLong(2, cp);
+            if (neg)
+                halfPi = halfPi.negated();
+            halfPi.setPrecision(prec);
+            return halfPi;
+        }
+
+        bool negative = neg;
+        RealInf x = absOp();
+        x.prec = wp;
+        bool reciprocal = x.cmp(fromLong(1, wp)) > 0;
+        if (reciprocal)
+            x = fromLong(1, wp) / x;
+
+        uint reductions = 0;
+        RealInf limit = fromLong(1, wp);
+        limit.binaryExp = -2; // 0.25
+        while (x.cmp(limit) > 0 && reductions < 64)
+        {
+            RealInf one = fromLong(1, wp);
+            x = x / (one + (one + x * x).sqrt());
+            ++reductions;
+        }
+        RealInf x2 = x * x;
+        RealInf pow = x;
+        RealInf sum = x;
+        for (size_t k = 1; k < 1_000_000; ++k)
+        {
+            pow = pow * x2;
+            RealInf term = pow / fromLong(cast(long)(2 * k + 1), wp);
+            if (k & 1)
+                term = term.negated();
+            sum = sum + term;
+            if (transIsTiny(term, sum, wp))
+                break;
+        }
+        if (reductions != 0)
+        {
+            RealInf scale = fromLong(cast(long)(1UL << reductions), wp);
+            sum = sum * scale;
+        }
+        if (reciprocal)
+        {
+            size_t cp = wp + 72;
+            RealInf halfPi = piAt(cp) / fromLong(2, cp);
+            sum = halfPi - sum;
+        }
+        if (negative)
+            sum = sum.negated();
+        sum.setPrecision(prec);
+        return sum;
+    }
+
+    /// Arcsine in radians, result in [-pi/2, pi/2]. Out-of-domain values yield NaN.
+    RealInf asin() const pure nothrow @safe
+    {
+        if (kind == Kind.nan)
+            return nan(prec);
+        if (kind == Kind.infinity)
+            return nan(prec);
+        if (isZero())
+            return zero(prec);
+        size_t wp = prec + 48 + prec / 16;
+        bool negative = neg;
+        RealInf x = absOp();
+        x.prec = wp;
+        RealInf one = fromLong(1, wp);
+        int c = x.cmp(one);
+        if (c > 0)
+            return nan(prec);
+        if (c == 0)
+        {
+            size_t cp = wp + 72;
+            RealInf halfPi = piAt(cp) / fromLong(2, cp);
+            if (negative)
+                halfPi = halfPi.negated();
+            halfPi.setPrecision(prec);
+            return halfPi;
+        }
+        RealInf denom = one - x * x;
+        RealInf a = (x / denom.sqrt()).atan();
+        if (negative)
+            a = a.negated();
+        a.setPrecision(prec);
+        return a;
+    }
+
+    /// Arccosine in radians, result in [0, pi]. Out-of-domain values yield NaN.
+    RealInf acos() const pure nothrow @safe
+    {
+        if (kind == Kind.nan)
+            return nan(prec);
+        if (kind == Kind.infinity)
+            return nan(prec);
+        size_t wp = prec + 48 + prec / 16;
+        RealInf x = this;
+        x.prec = wp;
+        RealInf one = fromLong(1, wp);
+        int c = x.cmp(one);
+        if (c > 0 || x.cmp(one.negated()) < 0)
+            return nan(prec);
+        if (c == 0)
+            return zero(prec); // acos(1) is exactly 0
+        if (x.cmp(one.negated()) == 0)
+        {
+            size_t cp = wp + 72;
+            RealInf p = piAt(cp);
+            p.setPrecision(prec);
+            return p; // acos(-1) = pi
+        }
+        RealInf as = x.asin();
+        size_t cp = wp + 72;
+        RealInf halfPi = piAt(cp) / fromLong(2, cp);
+        RealInf res = halfPi - as;
+        res.setPrecision(prec);
+        return res;
+    }
+
+    /// Hyperbolic sine.
+    RealInf sinh() const pure nothrow @safe
+    {
+        if (kind == Kind.nan)
+            return nan(prec);
+        if (kind == Kind.infinity)
+            return infinity(neg, prec);
+        if (isZero())
+            return zero(prec);
+        size_t wp = prec + 48 + prec / 16;
+        RealInf x = this;
+        x.prec = wp;
+        RealInf ep = x.expInternal();
+        RealInf em = x.negated().expInternal();
+        RealInf two = fromLong(2, wp);
+        RealInf res = (ep - em) / two;
+        res.setPrecision(prec);
+        return res;
+    }
+
+    /// Hyperbolic cosine.
+    RealInf cosh() const pure nothrow @safe
+    {
+        if (kind == Kind.nan)
+            return nan(prec);
+        if (kind == Kind.infinity)
+            return infinity(false, prec);
+        if (isZero())
+            return fromLong(1, prec);
+        size_t wp = prec + 48 + prec / 16;
+        RealInf x = this;
+        x.prec = wp;
+        RealInf ep = x.expInternal();
+        RealInf em = x.negated().expInternal();
+        RealInf two = fromLong(2, wp);
+        RealInf res = (ep + em) / two;
+        res.setPrecision(prec);
+        return res;
+    }
+
+    /// Hyperbolic tangent.
+    RealInf tanh() const pure nothrow @safe
+    {
+        if (kind == Kind.nan)
+            return nan(prec);
+        if (kind == Kind.infinity)
+            return fromLong(neg ? -1 : 1, prec);
+        if (isZero())
+            return zero(prec);
+        size_t wp = prec + 48 + prec / 16;
+        RealInf x = this;
+        x.prec = wp;
+        RealInf ep = x.expInternal();
+        RealInf em = x.negated().expInternal();
+        RealInf res = (ep - em) / (ep + em);
+        res.setPrecision(prec);
+        return res;
+    }
+
+    /// Raises this value to a real power. Negative bases require an integral exponent.
+    RealInf pow(RealInf y) const pure nothrow @safe
+    {
+        size_t p = prec > y.prec ? prec : y.prec;
+        if (kind == Kind.nan || y.kind == Kind.nan)
+            return nan(p);
+        if (y.isZero())
+            return fromLong(1, p);
+        if (y.kind == Kind.finite && y.mant.bitLength() == 1 && y.binaryExp == 0 && !y.neg)
+        {
+            RealInf r = this; // y == 1
+            return r;
+        }
+        // 1^y is exactly 1 for every y, including huge and infinite exponents.
+        if (kind == Kind.finite && !neg && mant.bitLength() == 1 && binaryExp == 0)
+            return fromLong(1, p);
+
+        if (isZero())
+        {
+            int ys = y.sign();
+            if (ys > 0)
+                return zero(p);
+            if (ys < 0)
+                return infinity(false, p);
+            return nan(p);
+        }
+        if (kind == Kind.infinity)
+        {
+            int ys = y.sign();
+            if (neg)
+            {
+                RealInf yw = y;
+                yw.prec = p;
+                long yi;
+                if (!integralLong(yw, yi))
+                    return nan(p);
+                if (yi == 0)
+                    return fromLong(1, p);
+                if (yi < 0)
+                    return zero(p);
+                return infinity((yi & 1) != 0, p);
+            }
+            if (ys > 0)
+                return infinity(false, p);
+            if (ys < 0)
+                return zero(p);
+            return nan(p);
+        }
+        if (y.kind == Kind.infinity)
+        {
+            // |x| > 1 => inf, |x| < 1 => 0, |x| == 1 => 1 or NaN already handled.
+            RealInf one = fromLong(1, p);
+            int xc = absOp().cmp(one);
+            if (xc == 0)
+                return fromLong(1, p);
+            bool grows = (xc > 0) == !y.neg;
+            return grows ? infinity(false, p) : zero(p);
+        }
+
+        if (neg)
+        {
+            RealInf yw = y;
+            yw.prec = p;
+            long yi;
+            if (!integralLong(yw, yi))
+                return nan(p);
+            RealInf base = this;
+            base.prec = p;
+            RealInf res = base.pow(yi);
+            res.setPrecision(p);
+            return res;
+        }
+
+        long topY = cast(long) y.mant.bitLength() - 1 + y.binaryExp;
+        if (topY > 62)
+        {
+            // x > 0 and x != 1; sign of ln(x)*y decides overflow.
+            int xc = cmp(fromLong(1, p));
+            bool grows = (xc > 0) == !y.neg;
+            return grows ? infinity(false, p) : zero(p);
+        }
+        size_t extra = topY > 0 ? cast(size_t) topY : 0;
+        size_t wp = p + 48 + p / 16 + extra;
+        RealInf xw = this;
+        xw.prec = wp;
+        RealInf yw = y;
+        yw.prec = wp;
+        RealInf lnx = xw.ln();
+        RealInf prod = yw * lnx;
+        RealInf res = prod.expInternal();
+        res.setPrecision(p);
+        return res;
+    }
+
     RealInf opUnary(string op)() const pure nothrow @safe
     {
         static if (op == "-")
@@ -843,4 +1538,10 @@ struct RealInf
     {
         return cast(float) toDouble();
     }
+}
+
+/// e^x (free-function form so `x.binaryExp()` and `binaryExp(x)` both work via UFCS).
+RealInf exp(RealInf x) pure nothrow @safe
+{
+    return x.expInternal();
 }
