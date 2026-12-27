@@ -1638,3 +1638,185 @@ private Expr functionImpl(string rawName, Expr arg)
 }
 
 //===----------------------------------------------------------------------===//
+// Public basic constructors and arithmetic
+//===----------------------------------------------------------------------===//
+
+/// Create a SymPy-style symbol, e.g. `symbol("x")`.  `pi`, `E`, `I` are
+/// recognized constants (`symbol("pi")` returns the constant node).
+Expr symbol(string name)
+{
+    if (name.length == 0)
+        throw new SympyException("symbol name must not be empty");
+    if (name == "pi" || name == "E" || name == "I")
+        return constantNode(name);
+    return symbolNode(name);
+}
+
+/// Alias for `symbol`.
+alias sym = symbol;
+
+/// Create one of the built-in constants `pi`, `E` or `I`.
+Expr constant(string name)
+{
+    if (name != "pi" && name != "E" && name != "I")
+        throw new SympyException("unknown constant `" ~ name ~ "`");
+    return constantNode(name);
+}
+
+/// SymPy-style `symbols("x y")` / `symbols("x, y")`: create several symbols.
+Expr[] symbols(string names)
+{
+    Expr[] result;
+    string current;
+    foreach (c; names)
+    {
+        if (isAsciiAlnum(c) || c == '_')
+        {
+            current ~= c;
+        }
+        else if (current.length > 0)
+        {
+            result ~= symbol(current);
+            current = "";
+        }
+    }
+    if (current.length > 0)
+        result ~= symbol(current);
+    return result;
+}
+
+/// Create an arbitrary-size integer from a decimal string.
+Expr integer(string decimal)
+{
+    size_t pos = 0;
+    while (pos < decimal.length && isAsciiSpace(decimal[pos]))
+        ++pos;
+    if (pos == decimal.length)
+        throw new SympyException("empty integer literal");
+    bool neg = false;
+    if (decimal[pos] == '+' || decimal[pos] == '-')
+    {
+        neg = decimal[pos] == '-';
+        ++pos;
+    }
+    string digits;
+    for (; pos < decimal.length; ++pos)
+    {
+        if (!isAsciiDigit(decimal[pos]))
+            throw new SympyException("invalid integer literal: `" ~ decimal ~ "`");
+        digits ~= decimal[pos];
+    }
+    if (digits.length == 0)
+        throw new SympyException("invalid integer literal: `" ~ decimal ~ "`");
+    Bigint4dpp value = Bigint4dpp.fromString(digits);
+    if (neg)
+        value.negate();
+    return integerNode(value);
+}
+
+/// Create an integer from a machine integer.
+Expr integer(long value)
+{
+    return integerNode(value);
+}
+
+/// Create a normalized rational number from decimal strings.
+Expr rational(string numerator, string denominator)
+{
+    Expr nExpr = integer(numerator);
+    Expr dExpr = integer(denominator);
+    return rationalNode(Bigint4dpp.copyOf(nExpr.num), Bigint4dpp.copyOf(dExpr.num));
+}
+
+/// Create a normalized rational number.
+Expr rational(long numerator, long denominator)
+{
+    return rationalNode(Bigint4dpp(numerator), Bigint4dpp(denominator));
+}
+
+/// SymPy-style `Integer` constructor.
+alias Integer = integer;
+
+/// SymPy-style `Rational` constructor.
+alias Rational = rational;
+
+/// Create a symbolic expression node using a function name and one argument.
+Expr func(string name, Expr arg)
+{
+    return functionImpl(name, arg);
+}
+
+/// General n-ary function node (no automatic simplification).
+Expr func(string name, Expr[] args)
+{
+    if (args.length == 1)
+        return functionImpl(name, args[0]);
+    auto e = makeNode(Kind.func);
+    e.name = name;
+    e.args = args;
+    return e;
+}
+
+private Expr addExpr(Expr a, Expr b)
+{
+    return addImpl([a, b]);
+}
+
+private Expr subExpr(Expr a, Expr b)
+{
+    return addImpl([a, negExpr(b)]);
+}
+
+private Expr mulExpr(Expr a, Expr b)
+{
+    return mulImpl([a, b]);
+}
+
+private Expr divExpr(Expr a, Expr b)
+{
+    return mulImpl([a, powerImpl(b, integerNode(-1))]);
+}
+
+private Expr powExpr(Expr base, Expr exponent)
+{
+    return powerImpl(base, exponent);
+}
+
+private Expr negExpr(Expr a)
+{
+    if (a is null)
+        throw new SympyException("null expression in unary minus");
+    if (a.kind == Kind.add)
+    {
+        Expr[] output;
+        foreach (t; a.args)
+            output ~= negExpr(t);
+        return addImpl(output);
+    }
+    return buildMul(Rat.fromLong(-1), [a]);
+}
+
+/// Public functional arithmetic helpers.
+Expr add(Expr a, Expr b) { return addImpl([a, b]); }
+Expr add(Expr[] terms) { return addImpl(terms); }
+Expr sub(Expr a, Expr b) { return subExpr(a, b); }
+Expr mul(Expr a, Expr b) { return mulImpl([a, b]); }
+Expr mul(Expr[] factors) { return mulImpl(factors); }
+Expr div(Expr a, Expr b) { return divExpr(a, b); }
+Expr pow(Expr base, Expr exponent) { return powerImpl(base, exponent); }
+Expr pow(Expr base, long exponent) { return powerImpl(base, integerNode(exponent)); }
+Expr neg(Expr a) { return negExpr(a); }
+
+/// SymPy-style convenience aliases.
+Expr S(string text) { return parse(text); }
+Expr sympify(string text) { return parse(text); }
+Expr parse_expr(string text) { return parse(text); }
+alias parseExpr = parse;
+
+/// Common mathematical constants.  Usable as `pi`, `E`, `I` (property call
+/// syntax may also be written `pi()`).
+@property Expr pi() { return constantNode("pi"); }
+@property Expr E() { return constantNode("E"); }
+@property Expr I() { return constantNode("I"); }
+
+//===----------------------------------------------------------------------===//
