@@ -980,3 +980,218 @@ private void insertionSortExprs(Expr[] arr)
 }
 
 //===----------------------------------------------------------------------===//
+// Canonical construction: multiplication, addition, powers, functions
+//===----------------------------------------------------------------------===//
+
+private Expr mulRaw(Expr[] factors)
+{
+    if (factors.length == 0)
+        return integerNode(1);
+    if (factors.length == 1)
+        return factors[0];
+    auto e = makeNode(Kind.mul);
+    e.args = factors;
+    return e;
+}
+
+private Expr powRaw(Expr base, Expr exponent)
+{
+    auto e = makeNode(Kind.pow);
+    e.args = [base, exponent];
+    return e;
+}
+
+private Rat ratFromNode(Expr e)
+{
+    Rat r;
+    if (!numericRat(e, r))
+        throw new SympyException("internal: expected numeric expression");
+    return r;
+}
+
+private Expr buildMul(Rat coeffIn, Expr[] factors)
+{
+    Rat coeff = coeffIn;
+    Expr[] flat;
+    foreach (f; factors)
+    {
+        if (f is null)
+            continue;
+        if (isNumberNode(f))
+        {
+            Rat r;
+            numericRat(f, r);
+            coeff = ratMul(coeff, r);
+            continue;
+        }
+        if (f.kind == Kind.mul)
+        {
+            size_t start = 0;
+            if (f.args.length > 0 && isNumberNode(f.args[0]))
+            {
+                Rat r;
+                numericRat(f.args[0], r);
+                coeff = ratMul(coeff, r);
+                start = 1;
+            }
+            foreach (i; start .. f.args.length)
+                flat ~= f.args[i];
+        }
+        else
+        {
+            flat ~= f;
+        }
+    }
+    if (ratIsZero(coeff))
+        return integerNode(0);
+
+    insertionSortExprs(flat);
+
+    Expr[] output;
+    if (!ratIsOne(coeff))
+        output ~= rationalNode(Bigint4dpp.copyOf(coeff.n), Bigint4dpp.copyOf(coeff.d));
+    foreach (f; flat)
+        output ~= f;
+    if (output.length == 0)
+        return integerNode(1);
+    if (output.length == 1)
+        return output[0];
+    return mulRaw(output);
+}
+
+private struct SplitTerm
+{
+    Rat coeff;
+    Expr rest; // null for numbers
+}
+
+private SplitTerm splitCoeff(Expr e)
+{
+    if (isNumberNode(e))
+    {
+        SplitTerm s;
+        Rat r;
+        numericRat(e, r);
+        s.coeff = r;
+        s.rest = null;
+        return s;
+    }
+    if (e.kind == Kind.mul)
+    {
+        Rat r = Rat.one();
+        size_t start = 0;
+        if (e.args.length > 0 && isNumberNode(e.args[0]))
+        {
+            numericRat(e.args[0], r);
+            start = 1;
+        }
+        Expr[] rest = e.args[start .. $].dup;
+        SplitTerm s;
+        s.coeff = r;
+        if (rest.length == 0)
+            s.rest = null;
+        else if (rest.length == 1)
+            s.rest = rest[0];
+        else
+            s.rest = mulRaw(rest);
+        return s;
+    }
+    SplitTerm s;
+    s.coeff = Rat.one();
+    s.rest = e;
+    return s;
+}
+
+private Expr buildTerm(Rat coeff, Expr rest)
+{
+    if (ratIsZero(coeff))
+        return integerNode(0);
+    if (rest is null)
+        return rationalNode(Bigint4dpp.copyOf(coeff.n), Bigint4dpp.copyOf(coeff.d));
+    if (ratIsOne(coeff))
+        return rest;
+    return buildMul(coeff, [rest]);
+}
+
+private struct TermGroup
+{
+    Expr rest;
+    Rat coeff;
+}
+
+private Expr addImpl(Expr[] terms)
+{
+    Expr[] flat;
+    foreach (t; terms)
+    {
+        if (t is null)
+            continue;
+        if (t.kind == Kind.add)
+            foreach (a; t.args)
+                flat ~= a;
+        else
+            flat ~= t;
+    }
+
+    Rat numeric = Rat.zero();
+    TermGroup[] groups;
+    foreach (t; flat)
+    {
+        SplitTerm s = splitCoeff(t);
+        if (s.rest is null)
+        {
+            numeric = ratAdd(numeric, s.coeff);
+        }
+        else
+        {
+            bool found = false;
+            foreach (ref g; groups)
+            {
+                if (compareExpr(g.rest, s.rest) == 0)
+                {
+                    g.coeff = ratAdd(g.coeff, s.coeff);
+                    found = true;
+                    break;
+                }
+            }
+            if (!found)
+            {
+                TermGroup g;
+                g.rest = s.rest;
+                g.coeff = s.coeff;
+                groups ~= g;
+            }
+        }
+    }
+
+    // Keep groups in canonical order (std::map equivalent in the C++ engine).
+    for (size_t i = 1; i < groups.length; ++i)
+    {
+        TermGroup key = groups[i];
+        size_t j = i;
+        while (j > 0 && compareExpr(key.rest, groups[j - 1].rest) < 0)
+        {
+            groups[j] = groups[j - 1];
+            --j;
+        }
+        groups[j] = key;
+    }
+
+    Expr[] output;
+    if (!ratIsZero(numeric))
+        output ~= rationalNode(Bigint4dpp.copyOf(numeric.n), Bigint4dpp.copyOf(numeric.d));
+    foreach (g; groups)
+    {
+        if (!ratIsZero(g.coeff))
+            output ~= buildTerm(g.coeff, g.rest);
+    }
+
+    if (output.length == 0)
+        return integerNode(0);
+    if (output.length == 1)
+        return output[0];
+    auto e = makeNode(Kind.add);
+    e.args = output;
+    return e;
+}
+
