@@ -3296,3 +3296,283 @@ private Expr polyToExpr(PolyData p, Expr sym)
     return addImpl(terms);
 }
 
+private void integerContent(PolyData p, out Rat content, out PolyData primitive)
+{
+    Bigint4dpp lcm = Bigint4dpp(1);
+    foreach (t; p.terms)
+        lcm = lcmBig(lcm, t.coeff.d);
+    Bigint4dpp g = Bigint4dpp.zero();
+    foreach (t; p.terms)
+    {
+        Bigint4dpp scaled = t.coeff.n * lcm.tdivQ(t.coeff.d);
+        if (scaled.isNegative())
+            scaled.negate();
+        g = gcdBig(g, scaled);
+    }
+    if (g.isZero())
+    {
+        content = Rat.zero();
+        primitive = PolyData.init;
+        return;
+    }
+    content = makeRat(g, lcm);
+    Rat inv = makeRat(Bigint4dpp.copyOf(content.d), Bigint4dpp.copyOf(content.n));
+    primitive = polyScale(p, inv);
+}
+
+private Bigint4dpp[] divisorsOf(Bigint4dpp n, size_t cap = 512)
+{
+    if (n.isNegative())
+        n.negate();
+    Bigint4dpp[] result;
+    if (n.isZero())
+        return result;
+    Bigint4dpp[] facPrimes;
+    uint[] facExps;
+    Bigint4dpp rem = n;
+    for (uint p = 2; p <= 100000 && rem.cmpSi(1) > 0; ++p)
+    {
+        bool prime = true;
+        for (uint q = 2; q * q <= p; ++q)
+        {
+            if (p % q == 0)
+            {
+                prime = false;
+                break;
+            }
+        }
+        if (!prime)
+            continue;
+        Bigint4dpp bp = Bigint4dpp(cast(long) p);
+        if ((rem % bp).cmpSi(0) != 0)
+            continue;
+        uint e = 0;
+        while ((rem % bp).cmpSi(0) == 0)
+        {
+            rem = rem.tdivQ(bp);
+            ++e;
+        }
+        facPrimes ~= Bigint4dpp.copyOf(bp);
+        facExps ~= e;
+    }
+    if (rem.cmpSi(1) > 0)
+    {
+        facPrimes ~= rem;
+        facExps ~= 1;
+    }
+
+    result ~= Bigint4dpp(1);
+    foreach (i, f; facPrimes)
+    {
+        size_t baseCount = result.length;
+        Bigint4dpp power = Bigint4dpp(1);
+        foreach (_; 1 .. facExps[i] + 1)
+        {
+            power = power * f;
+            foreach (j; 0 .. baseCount)
+            {
+                if (result.length >= cap)
+                    break;
+                result ~= result[j] * power;
+            }
+            if (result.length >= cap)
+                break;
+        }
+        if (result.length >= cap)
+            break;
+    }
+    // Sort ascending.
+    for (size_t i = 1; i < result.length; ++i)
+    {
+        Bigint4dpp key = result[i];
+        size_t j = i;
+        while (j > 0 && key < result[j - 1])
+        {
+            result[j] = result[j - 1];
+            --j;
+        }
+        result[j] = key;
+    }
+    Bigint4dpp[] unique;
+    foreach (v; result)
+    {
+        if (unique.length == 0 || unique[$ - 1] != v)
+            unique ~= v;
+    }
+    return unique;
+}
+
+private struct RatRoot
+{
+    Rat root;
+    int multiplicity;
+}
+
+private struct FactorResult
+{
+    Rat content;
+    RatRoot[] linearRoots; // root -> multiplicity, sorted by root
+    PolyData remaining;
+}
+
+private void addLinearRoot(ref FactorResult result, Rat root)
+{
+    foreach (ref rr; result.linearRoots)
+    {
+        if (ratCmp(rr.root, root) == 0)
+        {
+            rr.multiplicity += 1;
+            return;
+        }
+    }
+    RatRoot rr;
+    rr.root = copyRat(root);
+    rr.multiplicity = 1;
+    result.linearRoots ~= rr;
+}
+
+private PolyData primitiveLinearForRoot(Rat root)
+{
+    // Primitive integer factor q*x - p for root p/q.
+    PolyData l;
+    polySet(l, 1, Rat.fromBig(root.d));
+    Bigint4dpp negN = -root.n;
+    polySet(l, 0, Rat.fromBig(negN));
+    return l;
+}
+
+private FactorResult factorPoly(PolyData input)
+{
+    FactorResult result;
+    result.remaining = PolyData.init;
+    foreach (t; input.terms)
+        polySet(result.remaining, t.deg, t.coeff);
+    result.content = Rat.one();
+    if (polyIsZero(input))
+        return result;
+
+    Rat content;
+    PolyData primitive;
+    integerContent(input, content, primitive);
+    result.content = copyRat(content);
+
+    PolyData p;
+    foreach (t; primitive.terms)
+        polySet(p, t.deg, t.coeff);
+
+    // Strip zero roots (factor x).
+    while (!polyIsZero(p))
+    {
+        Rat zeroConst;
+        if (!polyGet(p, 0, zeroConst))
+            break;
+        PolyData l = primitiveLinearForRoot(Rat.zero());
+        PolyData q, r;
+        polyDivMod(p, l, q, r);
+        if (!polyIsZero(r))
+            break;
+        addLinearRoot(result, Rat.zero());
+        p = q;
+    }
+
+    if (polyDegree(p) >= 1)
+    {
+        Rat lead = polyLeading(p);
+        Rat constant = polyConstant(p);
+        Bigint4dpp[] numDiv = divisorsOf(constant.n);
+        Bigint4dpp[] denDiv = divisorsOf(lead.n);
+        string[] seen;
+        Rat[] candidates;
+        foreach (num; numDiv)
+        {
+            foreach (den; denDiv)
+            {
+                if (den.isZero())
+                    continue;
+                for (int s = -1; s <= 1; s += 2)
+                {
+                    Bigint4dpp signedNum = s < 0 ? -num : Bigint4dpp.copyOf(num);
+                    Rat c = makeRat(signedNum, Bigint4dpp.copyOf(den));
+                    string key = c.n.toString() ~ "/" ~ c.d.toString();
+                    bool dup = false;
+                    foreach (kk; seen)
+                        if (kk == key)
+                            dup = true;
+                    if (!dup)
+                    {
+                        seen ~= key;
+                        candidates ~= c;
+                    }
+                }
+            }
+        }
+        // Sort candidates by rational value.
+        for (size_t i = 1; i < candidates.length; ++i)
+        {
+            Rat key = copyRat(candidates[i]);
+            size_t j = i;
+            while (j > 0 && ratCmp(key, candidates[j - 1]) < 0)
+            {
+                candidates[j] = candidates[j - 1];
+                --j;
+            }
+            candidates[j] = key;
+        }
+
+        foreach (cand; candidates)
+        {
+            while (polyDegree(p) >= 1 && ratIsZero(polyEval(p, cand)))
+            {
+                PolyData l = primitiveLinearForRoot(cand);
+                PolyData q, r;
+                polyDivMod(p, l, q, r);
+                if (!polyIsZero(r))
+                    break;
+                addLinearRoot(result, cand);
+                p = q;
+            }
+        }
+
+        if (polyDegree(p) == 2)
+        {
+            Rat a, b, c;
+            polyGet(p, 2, a);
+            if (!polyGet(p, 1, b))
+                b = Rat.zero();
+            if (!polyGet(p, 0, c))
+                c = Rat.zero();
+            Rat disc = ratSub(ratMul(b, b), ratMul(Rat.fromLong(4), ratMul(a, c)));
+            if (ratSign(disc) >= 0)
+            {
+                Bigint4dpp rn, rd;
+                if (exactSqrtBig(disc.n, rn) && exactSqrtBig(disc.d, rd))
+                {
+                    Rat sq = makeRat(rn, rd);
+                    Rat twoA = ratMul(Rat.fromLong(2), a);
+                    Rat r1 = ratDiv(ratSub(ratNeg(b), sq), twoA);
+                    Rat r2 = ratDiv(ratAdd(ratNeg(b), sq), twoA);
+                    Rat[] rootsToTry;
+                    rootsToTry ~= r1;
+                    rootsToTry ~= r2;
+                    foreach (root; rootsToTry)
+                    {
+                        while (polyDegree(p) >= 1 && ratIsZero(polyEval(p, root)))
+                        {
+                            PolyData l = primitiveLinearForRoot(root);
+                            PolyData q, r;
+                            polyDivMod(p, l, q, r);
+                            if (!polyIsZero(r))
+                                break;
+                            addLinearRoot(result, root);
+                            p = q;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    result.remaining = p;
+    return result;
+}
+
