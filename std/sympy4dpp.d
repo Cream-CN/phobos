@@ -356,3 +356,410 @@ private Rat copyRat(Rat a)
 }
 
 //===----------------------------------------------------------------------===//
+// Expression model
+//===----------------------------------------------------------------------===//
+
+private enum Kind
+{
+    integer,
+    rational,
+    symbol,
+    constant,
+    add,
+    mul,
+    pow,
+    func,
+}
+
+/**
+ * Immutable symbolic expression node.  Construction should go through the
+ * canonical factories below, which maintain SymPy-like simplification.
+ */
+final class Expr
+{
+    private Kind kind;
+    private Bigint4dpp num;
+    private Bigint4dpp den;
+    private string name;
+    private Expr[] args;
+
+    private this(Kind k)
+    {
+        kind = k;
+        den = Bigint4dpp(1);
+    }
+
+    // --- Public inspection -------------------------------------------------
+
+    /// SymPy-style normal form, e.g. `x**2 + 2*x + 1`.
+    override string toString()
+    {
+        return render(this, 0);
+    }
+
+    /// Structural equality (canonical forms are unique).
+    bool opEquals(Expr rhs)
+    {
+        if (rhs is null)
+            return false;
+        return compareExpr(this, rhs) == 0;
+    }
+
+    /// Whether this expression contains `other` as a subexpression.
+    bool has(Expr other)
+    {
+        return containsExpr(this, other);
+    }
+
+    /// Whether this expression contains the named symbol.
+    bool hasSymbol(string symbolName)
+    {
+        return sympyHasSymbol(this, symbolName);
+    }
+
+    /// Sorted names of free symbols appearing in this expression.
+    string[] freeSymbols()
+    {
+        return sympyFreeSymbols(this);
+    }
+
+    /// True when no free symbols occur.
+    bool isConstant()
+    {
+        return sympyIsConstant(this);
+    }
+
+    bool isNumber() { return isNumberNode(this); }
+    bool isInteger() { return kind == Kind.integer; }
+    bool isRational() { return kind == Kind.integer || kind == Kind.rational; }
+    bool isSymbol() { return kind == Kind.symbol; }
+    bool isAdd() { return kind == Kind.add; }
+    bool isMul() { return kind == Kind.mul; }
+    bool isPow() { return kind == Kind.pow; }
+    bool isFunction() { return kind == Kind.func; }
+
+    /// Function or symbol name, or empty when not applicable.
+    string nameString() { return name; }
+
+    /// Number of immediate arguments (0 for atoms).
+    size_t argCount() { return args.length; }
+
+    /// Immediate argument `i`.
+    Expr arg(size_t i)
+    {
+        if (i >= args.length)
+            throw new SympyException("argument index out of range");
+        return args[i];
+    }
+
+    /// All immediate arguments.
+    Expr[] arguments() { return args.dup; }
+
+    /// Integer value when this node is an Integer; returns false otherwise.
+    bool asInteger(out long value)
+    {
+        Bigint4dpp v;
+        if (!asIntegerValue(this, v))
+            return false;
+        if (!v.fitsLong())
+            return false;
+        value = v.toLong();
+        return true;
+    }
+
+    /// Exact integer value as a decimal string (for big integers).
+    bool asIntegerString(out string value)
+    {
+        Bigint4dpp v;
+        if (!asIntegerValue(this, v))
+            return false;
+        value = v.toString();
+        return true;
+    }
+
+    // --- Operator overloading ---------------------------------------------
+
+    Expr opBinary(string op)(Expr rhs) if (op == "+" || op == "-" || op == "*" || op == "/")
+    {
+        if (rhs is null)
+            throw new SympyException("null right operand");
+        static if (op == "+")
+            return addExpr(this, rhs);
+        else static if (op == "-")
+            return subExpr(this, rhs);
+        else static if (op == "*")
+            return mulExpr(this, rhs);
+        else
+            return divExpr(this, rhs);
+    }
+
+    Expr opBinary(string op)(long rhs) if (op == "+" || op == "-" || op == "*" || op == "/")
+    {
+        return opBinary!op(integer(rhs));
+    }
+
+    Expr opBinaryRight(string op)(long lhs) if (op == "+" || op == "-" || op == "*" || op == "/")
+    {
+        return integer(lhs).opBinary!op(this);
+    }
+
+    Expr opBinary(string op)(Expr rhs) if (op == "^^")
+    {
+        if (rhs is null)
+            throw new SympyException("null exponent");
+        return powExpr(this, rhs);
+    }
+
+    Expr opBinary(string op)(long rhs) if (op == "^^")
+    {
+        return powExpr(this, integerNode(Bigint4dpp(rhs)));
+    }
+
+    Expr opUnary(string op : "-")()
+    {
+        return negExpr(this);
+    }
+
+    Expr opUnary(string op : "+")()
+    {
+        return this;
+    }
+
+    // --- Common SymPy-style method API ------------------------------------
+
+    Expr expand() { return expandImpl(this); }
+    Expr factor() { return factorImpl(this); }
+    Expr simplify() { return simplifyImpl(this); }
+    Expr cancel() { return cancelImpl(this); }
+    Expr trigsimp() { return trigsimpImpl(this); }
+    Expr powsimp() { return powsimpImpl(this); }
+    Expr together() { return togetherImpl(this); }
+    Expr apart() { return apartImpl(this); }
+    Expr ratsimp() { return cancelImpl(this); }
+
+    Expr subs(Expr oldExpr, Expr replacement)
+    {
+        return subsImpl(this, oldExpr, replacement);
+    }
+
+    Expr subs(Expr oldExpr, long replacement)
+    {
+        return subsImpl(this, oldExpr, integerNode(replacement));
+    }
+
+    Expr subs(string symbolName, Expr replacement)
+    {
+        return subsImpl(this, symbol(symbolName), replacement);
+    }
+
+    Expr subs(string symbolName, long replacement)
+    {
+        return subsImpl(this, symbol(symbolName), integerNode(replacement));
+    }
+
+    Expr subs(Expr[string] replacements)
+    {
+        return subsManyImpl(this, replacements);
+    }
+
+    Expr subs(Expr[] oldVals, Expr[] newVals)
+    {
+        if (oldVals.length != newVals.length)
+            throw new SympyException("subs: old and new sequences must have equal length");
+        Expr[string] map;
+        foreach (i; 0 .. oldVals.length)
+        {
+            if (oldVals[i].kind != Kind.symbol)
+                throw new SympyException("subs: sequence form requires symbols as keys");
+            map[oldVals[i].name] = newVals[i];
+        }
+        return subsManyImpl(this, map);
+    }
+
+    Expr collect(Expr x) { return collectExpr(this, x); }
+    Expr coeff(Expr x, int power = 1) { return coeffExpr(this, x, power); }
+    int degree(Expr x) { return degreeExpr(this, x); }
+    Expr apart(Expr x) { return apartImpl(this); }
+    Expr series(Expr x, Expr x0, int n = 6) { return seriesExpr(this, x, x0, n); }
+    Expr limit(Expr x, Expr point, string direction = "+") { return limitExpr(this, x, point, direction); }
+
+    Expr diff(Expr variable, uint order = 1)
+    {
+        return diffExpr(this, variable, order);
+    }
+
+    Expr diff(string symbolName, uint order = 1)
+    {
+        return diffExpr(this, symbol(symbolName), order);
+    }
+
+    Expr integrate(Expr variable)
+    {
+        return integrateExpr(this, variable);
+    }
+
+    Expr integrate(string symbolName)
+    {
+        return integrateExpr(this, symbol(symbolName));
+    }
+
+    string evalf(int digits = 15)
+    {
+        return evalfString(this, digits);
+    }
+
+    /// SymPy's `N(expr, digits)` alias.
+    string N(int digits = 15)
+    {
+        return evalfString(this, digits);
+    }
+
+    bool equals(Expr other)
+    {
+        if (other is null)
+            return false;
+        return compareExpr(this, other) == 0;
+    }
+
+    /// Number of nodes in the expression tree.
+    size_t countOps()
+    {
+        size_t count = 1;
+        foreach (arg; args)
+            count += arg.countOps();
+        return count;
+    }
+
+    /// Atom expressions occurring in this expression, in canonical order.
+    Expr[] atoms()
+    {
+        Expr[] result;
+        collectAtoms(this, result);
+        insertionSortExprs(result);
+        Expr[] unique;
+        foreach (e; result)
+        {
+            if (unique.length == 0 || compareExpr(unique[$ - 1], e) != 0)
+                unique ~= e;
+        }
+        return unique;
+    }
+
+    /// Basic LaTeX representation (suitable for Markdown/LaTeX embedding).
+    string latex()
+    {
+        return renderLatex(this, 0);
+    }
+
+    /// SymPy-like structural `srepr` representation.
+    string srepr()
+    {
+        return renderSrepr(this);
+    }
+}
+
+private Expr makeNode(Kind kind)
+{
+    return new Expr(kind);
+}
+
+private Expr integerNode(Bigint4dpp v)
+{
+    auto e = makeNode(Kind.integer);
+    e.num = Bigint4dpp.copyOf(v);
+    e.den = Bigint4dpp(1);
+    return e;
+}
+
+private Expr integerNode(long v)
+{
+    Bigint4dpp b = Bigint4dpp(v);
+    return integerNode(b);
+}
+
+private Expr rationalNode(Bigint4dpp n, Bigint4dpp d)
+{
+    if (d.isZero())
+        throw new SympyException("division by zero");
+    if (d.isNegative())
+    {
+        n.negate();
+        d.negate();
+    }
+    if (n.isZero())
+        return integerNode(0);
+    Bigint4dpp g = gcdBig(n, d);
+    if (g.cmpSi(1) != 0)
+    {
+        n = n.tdivQ(g);
+        d = d.tdivQ(g);
+    }
+    if (d.cmpSi(1) == 0)
+        return integerNode(n);
+    auto e = makeNode(Kind.rational);
+    e.num = n;
+    e.den = d;
+    return e;
+}
+
+private Expr symbolNode(string name)
+{
+    auto e = makeNode(Kind.symbol);
+    e.name = name;
+    return e;
+}
+
+private Expr constantNode(string name)
+{
+    auto e = makeNode(Kind.constant);
+    e.name = name;
+    return e;
+}
+
+private bool numericRat(Expr e, out Rat result)
+{
+    if (e is null)
+        return false;
+    if (e.kind == Kind.integer)
+    {
+        result = Rat.fromBig(e.num);
+        return true;
+    }
+    if (e.kind == Kind.rational)
+    {
+        result = makeRat(Bigint4dpp.copyOf(e.num), Bigint4dpp.copyOf(e.den));
+        return true;
+    }
+    return false;
+}
+
+private bool asIntegerValue(Expr e, out Bigint4dpp result)
+{
+    Rat r;
+    if (!numericRat(e, r) || !ratIsInteger(r))
+        return false;
+    result = r.n;
+    return true;
+}
+
+private bool isNumberNode(Expr e)
+{
+    return e !is null && (e.kind == Kind.integer || e.kind == Kind.rational);
+}
+
+private bool isIntegerExpr(Expr e)
+{
+    return e !is null && e.kind == Kind.integer;
+}
+
+private bool isZeroExpr(Expr e)
+{
+    return e !is null && e.kind == Kind.integer && e.num.isZero();
+}
+
+private bool isOneExpr(Expr e)
+{
+    return e !is null && e.kind == Kind.integer && e.num.cmpSi(1) == 0;
+}
+
+//===----------------------------------------------------------------------===//
