@@ -2659,3 +2659,191 @@ ExprPtr factorImplWrapper(const ExprPtr &e) { return factorImpl(e); }
 
 ExprPtr factor(const ExprPtr &e) { return factorImplWrapper(e); }
 
+//===----------------------------------------------------------------------===//
+// Rational cancellation and simplify
+//===----------------------------------------------------------------------===//
+
+namespace {
+
+void splitNumDen(const ExprPtr &e, ExprPtr &num, ExprPtr &den) {
+    Rat coeff(1);
+    std::vector<ExprPtr> numFactors;
+    std::vector<ExprPtr> denFactors;
+
+    auto addFactor = [&](const ExprPtr &f) {
+        if (isNumberNode(f)) {
+            Rat r;
+            numericRat(f, r);
+            coeff = coeff * r;
+            return;
+        }
+        if (f->kind == Kind::Pow) {
+            Rat er;
+            if (numericRat(f->args[1], er) && er.sign() < 0) {
+                Rat pos(-er.n, er.d);
+                if (pos.isOne())
+                    denFactors.push_back(f->args[0]);
+                else
+                    denFactors.push_back(
+                        powRaw(f->args[0], rationalNode(pos.n, pos.d)));
+                return;
+            }
+        }
+        numFactors.push_back(f);
+    };
+
+    if (e->kind == Kind::Mul) {
+        for (const auto &f : e->args)
+            addFactor(f);
+    } else {
+        addFactor(e);
+    }
+
+    if (coeff.sign() < 0) {
+        numFactors.push_back(integerNode(-1));
+        coeff = -coeff;
+    }
+    if (!(coeff.n == 1 && coeff.d == 1)) {
+        if (coeff.n != 1)
+            numFactors.push_back(integerNode(coeff.n));
+        if (coeff.d != 1)
+            denFactors.push_back(integerNode(coeff.d));
+    }
+    num = mulImpl(numFactors);
+    den = mulImpl(denFactors);
+}
+
+ExprPtr rebuildFraction(const ExprPtr &num, const ExprPtr &den) {
+    if (den->kind == Kind::Integer && den->num == 1)
+        return num;
+    return mulImpl({num, powerImpl(den, integerNode(-1))});
+}
+
+ExprPtr cancelImpl(const ExprPtr &e) {
+    ExprPtr num, den;
+    splitNumDen(e, num, den);
+    if (isInteger(den) && den->num == 1)
+        return e;
+
+    std::vector<std::string> ns = freeSymbols(num);
+    std::vector<std::string> ds = freeSymbols(den);
+    std::set<std::string> all(ns.begin(), ns.end());
+    all.insert(ds.begin(), ds.end());
+    if (all.size() == 1) {
+        ExprPtr x = symbolNode(*all.begin());
+        Poly np, dp;
+        if (exprToPoly(num, x, np) && exprToPoly(den, x, dp)) {
+            Poly g = polyGcd(np, dp);
+            if (g.degree() > 0) {
+                Poly nq, nr, dq, dr;
+                polyDivMod(np, g, nq, nr);
+                polyDivMod(dp, g, dq, dr);
+                ExprPtr nExpr = polyToExpr(nq, x);
+                ExprPtr dExpr = polyToExpr(dq, x);
+                if (dExpr->kind == Kind::Integer && dExpr->num == 0)
+                    return e;
+                return rebuildFraction(nExpr, dExpr);
+            }
+        }
+    }
+    return e;
+}
+
+ExprPtr simplifyImpl(const ExprPtr &e) {
+    if (!e)
+        return e;
+    switch (e->kind) {
+    case Kind::Integer:
+    case Kind::Rational:
+    case Kind::Symbol:
+    case Kind::Constant:
+        return e;
+    case Kind::Pow: {
+        ExprPtr b = simplifyImpl(e->args[0]);
+        ExprPtr x = simplifyImpl(e->args[1]);
+        return powerImpl(b, x);
+    }
+    case Kind::Mul: {
+        std::vector<ExprPtr> fs;
+        for (const auto &f : e->args)
+            fs.push_back(simplifyImpl(f));
+        return cancelImpl(mulImpl(fs));
+    }
+    case Kind::Function: {
+        std::vector<ExprPtr> args;
+        for (const auto &a : e->args)
+            args.push_back(simplifyImpl(a));
+        if (args.size() == 1)
+            return functionImpl(e->name, args[0]);
+        auto out = makeNode(Kind::Function);
+        out->name = e->name;
+        out->args = args;
+        return out;
+    }
+    case Kind::Add: {
+        // Simplify children and look for sin(u)^2 + cos(u)^2 pairs.
+        std::vector<ExprPtr> others;
+        // Use a simpler map keyed by argument string.
+        struct Pair {
+            bool hasSin = false;
+            bool hasCos = false;
+            Rat sinCoeff;
+            Rat cosCoeff;
+            ExprPtr sinTerm;
+            ExprPtr cosTerm;
+        };
+        std::map<std::string, Pair> pairs;
+
+        for (const auto &raw : e->args) {
+            ExprPtr t = simplifyImpl(raw);
+            SplitTerm s = splitCoeff(t);
+            bool handled = false;
+            if (s.body && s.body->kind == Kind::Pow) {
+                ExprPtr base = s.body->args[0];
+                BigInt exp;
+                if (asIntegerValue(s.body->args[1], exp) && exp == 2 &&
+                    base->kind == Kind::Function && base->args.size() == 1 &&
+                    (base->name == "sin" || base->name == "cos")) {
+                    const std::string key = str(base->args[0]);
+                    auto &p = pairs[key];
+                    if (base->name == "sin") {
+                        p.hasSin = true;
+                        p.sinCoeff = s.coeff;
+                        p.sinTerm = t;
+                    } else {
+                        p.hasCos = true;
+                        p.cosCoeff = s.coeff;
+                        p.cosTerm = t;
+                    }
+                    handled = true;
+                }
+            }
+            if (!handled)
+                others.push_back(t);
+        }
+
+        for (const auto &kv : pairs) {
+            const Pair &p = kv.second;
+            if (p.hasSin && p.hasCos && p.sinCoeff == p.cosCoeff &&
+                p.sinCoeff.sign() > 0) {
+                others.push_back(rationalNode(p.sinCoeff.n, p.sinCoeff.d));
+            } else {
+                if (p.hasSin)
+                    others.push_back(p.sinTerm);
+                if (p.hasCos)
+                    others.push_back(p.cosTerm);
+            }
+        }
+        ExprPtr rebuilt = addImpl(others);
+        return cancelImpl(rebuilt);
+    }
+    }
+    return e;
+}
+
+} // namespace
+
+ExprPtr cancel(const ExprPtr &e) { return cancelImpl(e); }
+
+ExprPtr simplify(const ExprPtr &e) { return simplifyImpl(e); }
+
