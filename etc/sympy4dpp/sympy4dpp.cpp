@@ -3257,3 +3257,154 @@ ExprPtr integrate(const ExprPtr &e, const ExprPtr &sym) {
     return integrateImpl(e, sym);
 }
 
+//===----------------------------------------------------------------------===//
+// Numeric evaluation
+//===----------------------------------------------------------------------===//
+
+namespace {
+
+using Dec = boost::multiprecision::number<
+    boost::multiprecision::cpp_dec_float<100>>;
+
+Dec bigToDec(const BigInt &v) { return Dec(v.str()); }
+
+Dec evalDec(const ExprPtr &e) {
+    switch (e->kind) {
+    case Kind::Integer:
+    case Kind::Rational: {
+        Dec n = bigToDec(e->num);
+        Dec d = bigToDec(e->den);
+        return n / d;
+    }
+    case Kind::Constant: {
+        if (e->name == "pi")
+            return boost::math::constants::pi<Dec>();
+        if (e->name == "E")
+            return exp(Dec(1));
+        throw SympyError("cannot numerically evaluate constant `" + e->name + "`");
+    }
+    case Kind::Symbol:
+        throw SympyError("cannot numerically evaluate free symbol `" + e->name + "`");
+    case Kind::Add: {
+        Dec sum = 0;
+        for (const auto &a : e->args)
+            sum += evalDec(a);
+        return sum;
+    }
+    case Kind::Mul: {
+        Dec prod = 1;
+        for (const auto &a : e->args)
+            prod *= evalDec(a);
+        return prod;
+    }
+    case Kind::Pow: {
+        Dec b = evalDec(e->args[0]);
+        BigInt n;
+        if (asIntegerValue(e->args[1], n)) {
+            Dec r = 1;
+            BigInt ae = absBig(n);
+            if (boost::multiprecision::msb(ae) > 24)
+                throw SympyError("exponent too large for evalf");
+            unsigned long long k = ae.convert_to<unsigned long long>();
+            Dec base = b;
+            while (k != 0) {
+                if (k & 1ULL)
+                    r *= base;
+                k >>= 1ULL;
+                if (k)
+                    base *= base;
+            }
+            return n < 0 ? Dec(1) / r : r;
+        }
+        Dec ex = evalDec(e->args[1]);
+        return pow(b, ex);
+    }
+    case Kind::Function: {
+        if (e->args.size() != 1)
+            throw SympyError("cannot numerically evaluate multi-argument function");
+        Dec x = evalDec(e->args[0]);
+        if (e->name == "sin")
+            return sin(x);
+        if (e->name == "cos")
+            return cos(x);
+        if (e->name == "tan")
+            return tan(x);
+        if (e->name == "exp")
+            return exp(x);
+        if (e->name == "log")
+            return log(x);
+        if (e->name == "atan")
+            return atan(x);
+        if (e->name == "sinh")
+            return sinh(x);
+        if (e->name == "cosh")
+            return cosh(x);
+        if (e->name == "tanh")
+            return tanh(x);
+        if (e->name == "sqrt")
+            return sqrt(x);
+        if (e->name == "abs")
+            return abs(x);
+        throw SympyError("cannot numerically evaluate function `" + e->name + "`");
+    }
+    }
+    throw SympyError("unsupported expression in evalf");
+}
+
+std::string formatDec(const Dec &value, int digits) {
+    if (digits < 1)
+        throw SympyError("evalf digits must be positive");
+    if (digits > 90)
+        digits = 90;
+
+    Dec v = value;
+    if (v == 0) {
+        if (digits == 1)
+            return "0";
+        return "0." + std::string(static_cast<std::size_t>(digits - 1), '0');
+    }
+
+    const bool negative = v < 0;
+    if (negative)
+        v = -v;
+
+    // Determine decimal exponent.
+    int exp10 = 0;
+    Dec scaled = v;
+    while (scaled >= 10) {
+        scaled /= 10;
+        ++exp10;
+    }
+    while (scaled < 1) {
+        scaled *= 10;
+        --exp10;
+    }
+
+    std::ostringstream oss;
+    if (std::abs(exp10) > 60) {
+        oss << std::setprecision(digits - 1) << std::scientific << v;
+    } else {
+        int decimals = digits - 1 - exp10;
+        if (decimals < 0)
+            decimals = 0;
+        oss << std::fixed << std::setprecision(decimals) << v;
+    }
+    std::string out = oss.str();
+    if (negative)
+        out = "-" + out;
+    return out;
+}
+
+} // namespace
+
+std::string evalf(const ExprPtr &e, int digits) {
+    if (!isConstant(e)) {
+        std::vector<std::string> syms = freeSymbols(e);
+        std::string msg = "evalf requires a constant expression; free symbols:";
+        for (const auto &s : syms)
+            msg += " " + s;
+        throw SympyError(msg);
+    }
+    return formatDec(evalDec(e), digits);
+}
+
