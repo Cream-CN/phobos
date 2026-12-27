@@ -526,3 +526,74 @@ private void herkCore(T, bool RM)(char uplo, char trans, int n, int k,
     }
 }
 
+private void syr2kCore(T, bool RM)(char uplo, char trans, int n, int k,
+                                   T alpha, const(T)* A, int lda,
+                                   const(T)* B, int ldb,
+                                   T beta, T* C, int ldc)
+{
+    const ul = blasUpper(uplo);
+    const tr = blasUpper(trans);
+    foreach (j; 0 .. n)
+    {
+        int iStart = (ul == 'U') ? 0 : j;
+        int iEnd = (ul == 'U') ? j + 1 : n;
+        foreach (i; iStart .. iEnd)
+        {
+            T sum = zeroT!T();
+            foreach (p; 0 .. k)
+            {
+                T aip = rkOpGet!(T, RM, false)(A, lda, tr, i, p);
+                T ajp = rkOpGet!(T, RM, false)(A, lda, tr, j, p);
+                T bip = rkOpGet!(T, RM, false)(B, ldb, tr, i, p);
+                T bjp = rkOpGet!(T, RM, false)(B, ldb, tr, j, p);
+                sum = addT(sum, addT(mulT(aip, bjp), mulT(bip, ajp)));
+            }
+            const ci = matIndex(RM, ldc, i, j);
+            T scaled = mulT(alpha, sum);
+            if (isZeroT(beta))
+                C[ci] = scaled;
+            else
+                C[ci] = addT(scaled, mulT(beta, C[ci]));
+        }
+    }
+}
+
+private void her2kCore(T, bool RM)(char uplo, char trans, int n, int k,
+                                   T alpha, const(T)* A, int lda,
+                                   const(T)* B, int ldb,
+                                   RealOf!T beta, T* C, int ldc)
+{
+    const ul = blasUpper(uplo);
+    const tr = blasUpper(trans);
+    T alphaConj = conjT(alpha);
+    foreach (j; 0 .. n)
+    {
+        int iStart = (ul == 'U') ? 0 : j;
+        int iEnd = (ul == 'U') ? j + 1 : n;
+        foreach (i; iStart .. iEnd)
+        {
+            T sum1 = zeroT!T();
+            T sum2 = zeroT!T();
+            foreach (p; 0 .. k)
+            {
+                T aip = rkOpGet!(T, RM, true)(A, lda, tr, i, p);
+                T ajp = rkOpGet!(T, RM, true)(A, lda, tr, j, p);
+                T bip = rkOpGet!(T, RM, true)(B, ldb, tr, i, p);
+                T bjp = rkOpGet!(T, RM, true)(B, ldb, tr, j, p);
+                sum1 = addT(sum1, mulT(aip, conjT(bjp)));
+                sum2 = addT(sum2, mulT(bip, conjT(ajp)));
+            }
+            const ci = matIndex(RM, ldc, i, j);
+            T scaled = addT(mulT(alpha, sum1), mulT(alphaConj, sum2));
+            T result;
+            if (isZeroT(beta))
+                result = scaled;
+            else
+                result = addT(scaled, scaleRealT!T(C[ci], beta));
+            if (i == j)
+                result = realOnlyT(result);
+            C[ci] = result;
+        }
+    }
+}
+
