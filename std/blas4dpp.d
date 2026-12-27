@@ -330,3 +330,31 @@ private pragma(inline, true) T rkOpGet(T, bool RM, bool Hermitian)(const(T)* A, 
 // Core kernels (layout-generic)
 // ---------------------------------------------------------------------------
 
+private void gemmCore(T, bool RM)(char transA, char transB, int m, int n, int k,
+                                  T alpha, const(T)* A, int lda,
+                                  const(T)* B, int ldb,
+                                  T beta, T* C, int ldc)
+{
+    const ta = blasUpper(transA);
+    const tb = blasUpper(transB);
+    foreach (j; 0 .. n)
+    {
+        foreach (i; 0 .. m)
+        {
+            T sum = zeroT!T();
+            foreach (p; 0 .. k)
+            {
+                T av = opGet!(T, RM)(A, lda, ta, i, p);
+                T bv = opGet!(T, RM)(B, ldb, tb, p, j);
+                sum = addT(sum, mulT(av, bv));
+            }
+            const ci = matIndex(RM, ldc, i, j);
+            T scaled = mulT(alpha, sum);
+            if (isZeroT(beta))
+                C[ci] = scaled;
+            else
+                C[ci] = addT(scaled, mulT(beta, C[ci]));
+        }
+    }
+}
+
