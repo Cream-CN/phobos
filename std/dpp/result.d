@@ -82,4 +82,17 @@ struct Result(T, E = string)
         assert(_isOk, message);
         return _value;
     }
+
+    /// Return the error value, aborting if this is a successful result.
+    E unwrapErr() const
+    {
+        assert(!_isOk, "Result.unwrapErr() called on a successful value");
+        return _error;
+    }
+
+    /// Return the value if successful, otherwise `fallback`.
+    T unwrapOr(T fallback) const
+    {
+        return _isOk ? _value : fallback;
+    }
 }
