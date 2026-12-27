@@ -423,3 +423,519 @@ struct ExprLess {
     }
 };
 
+// Forward declarations for mutually recursive canonicalization routines.
+ExprPtr addImpl(std::vector<ExprPtr> terms);
+ExprPtr mulImpl(std::vector<ExprPtr> factors);
+ExprPtr powerImpl(const ExprPtr &base, const ExprPtr &exponent);
+ExprPtr functionImpl(const std::string &name, const ExprPtr &arg);
+ExprPtr expandImpl(const ExprPtr &e);
+ExprPtr simplifyImpl(const ExprPtr &e);
+ExprPtr factorImpl(const ExprPtr &e);
+ExprPtr cancelImpl(const ExprPtr &e);
+
+ExprPtr mulRaw(const std::vector<ExprPtr> &factors) {
+    if (factors.empty())
+        return integerNode(1);
+    if (factors.size() == 1)
+        return factors.front();
+    auto e = makeNode(Kind::Mul);
+    e->args = factors;
+    return e;
+}
+
+ExprPtr powRaw(const ExprPtr &base, const ExprPtr &exponent) {
+    auto e = makeNode(Kind::Pow);
+    e->args = {base, exponent};
+    return e;
+}
+
+ExprPtr buildMul(const Rat &coeffIn, std::vector<ExprPtr> factors) {
+    Rat coeff = coeffIn;
+    std::vector<ExprPtr> flat;
+    for (const auto &f : factors) {
+        if (!f)
+            continue;
+        if (isNumberNode(f)) {
+            Rat r;
+            numericRat(f, r);
+            coeff = coeff * r;
+            continue;
+        }
+        if (f->kind == Kind::Mul) {
+            std::size_t start = 0;
+            if (!f->args.empty() && isNumberNode(f->args[0])) {
+                Rat r;
+                numericRat(f->args[0], r);
+                coeff = coeff * r;
+                start = 1;
+            }
+            for (std::size_t i = start; i < f->args.size(); ++i)
+                flat.push_back(f->args[i]);
+        } else {
+            flat.push_back(f);
+        }
+    }
+    if (coeff.isZero())
+        return integerNode(0);
+
+    std::sort(flat.begin(), flat.end(), ExprLess());
+
+    std::vector<ExprPtr> out;
+    if (!coeff.isOne())
+        out.push_back(rationalNode(coeff.n, coeff.d));
+    for (const auto &f : flat)
+        out.push_back(f);
+    if (out.empty())
+        return integerNode(1);
+    if (out.size() == 1)
+        return out.front();
+    return mulRaw(out);
+}
+
+struct SplitTerm {
+    Rat coeff;
+    ExprPtr body; // null for pure numbers
+};
+
+SplitTerm splitCoeff(const ExprPtr &e) {
+    if (isNumberNode(e)) {
+        Rat r;
+        numericRat(e, r);
+        return {r, nullptr};
+    }
+    if (e->kind == Kind::Mul) {
+        Rat r(1);
+        std::size_t start = 0;
+        if (!e->args.empty() && isNumberNode(e->args[0])) {
+            numericRat(e->args[0], r);
+            start = 1;
+        }
+        std::vector<ExprPtr> rest(e->args.begin() + static_cast<long>(start),
+                                  e->args.end());
+        if (rest.empty()) {
+            Rat rv = r;
+            return {rv, nullptr};
+        }
+        if (rest.size() == 1)
+            return {r, rest.front()};
+        return {r, mulRaw(rest)};
+    }
+    return {Rat(1), e};
+}
+
+ExprPtr buildTerm(const Rat &coeff, const ExprPtr &body) {
+    if (coeff.isZero())
+        return integerNode(0);
+    if (!body)
+        return rationalNode(coeff.n, coeff.d);
+    if (coeff.isOne())
+        return body;
+    return buildMul(coeff, {body});
+}
+
+ExprPtr addImpl(std::vector<ExprPtr> terms) {
+    std::vector<ExprPtr> flat;
+    for (const auto &t : terms) {
+        if (!t)
+            continue;
+        if (t->kind == Kind::Add) {
+            for (const auto &a : t->args)
+                flat.push_back(a);
+        } else {
+            flat.push_back(t);
+        }
+    }
+
+    Rat numeric;
+    std::map<ExprPtr, Rat, ExprLess> groups;
+    for (const auto &t : flat) {
+        SplitTerm s = splitCoeff(t);
+        if (!s.body) {
+            numeric = numeric + s.coeff;
+        } else {
+            auto it = groups.find(s.body);
+            if (it == groups.end())
+                groups.emplace(s.body, s.coeff);
+            else
+                it->second = it->second + s.coeff;
+        }
+    }
+
+    std::vector<ExprPtr> out;
+    if (!numeric.isZero())
+        out.push_back(rationalNode(numeric.n, numeric.d));
+    for (const auto &kv : groups) {
+        if (!kv.second.isZero())
+            out.push_back(buildTerm(kv.second, kv.first));
+    }
+
+    if (out.empty())
+        return integerNode(0);
+    if (out.size() == 1)
+        return out.front();
+    auto e = makeNode(Kind::Add);
+    e->args = std::move(out);
+    return e;
+}
+
+// Extract the max perfect square factor from a positive integer, limited to
+// small trial factors followed by an integer square root check.
+void extractSquareFactor(BigInt value, BigInt &outRoot, BigInt &outRem) {
+    outRoot = 1;
+    outRem = 1;
+    BigInt n = value;
+    if (n <= 0) {
+        outRem = n;
+        return;
+    }
+
+    for (unsigned p = 2; p <= 100000 && p <= 100000; ++p) {
+        bool prime = true;
+        for (unsigned q = 2; q * q <= p; ++q) {
+            if (p % q == 0) {
+                prime = false;
+                break;
+            }
+        }
+        if (!prime)
+            continue;
+        if (n % p != 0)
+            continue;
+        unsigned e = 0;
+        while (n % p == 0) {
+            n /= p;
+            ++e;
+        }
+        for (unsigned i = 0; i < e / 2; ++i)
+            outRoot *= p;
+        for (unsigned i = 0; i < e % 2; ++i)
+            outRem *= p;
+    }
+
+    BigInt r;
+    if (n > 1 && exactSqrtBig(n, r)) {
+        outRoot *= r;
+    } else if (n > 1) {
+        outRem *= n;
+    }
+}
+
+ExprPtr sqrtPositiveRat(const Rat &base) {
+    // sqrt(base) where base > 0, using sqrt(n/d) = sqrt(n*d)/d.
+    const BigInt rad = absBig(base.n) * base.d;
+    BigInt out, rem;
+    extractSquareFactor(rad, out, rem);
+    Rat coeff(out, base.d);
+    if (rem == 1)
+        return rationalNode(coeff.n, coeff.d);
+    ExprPtr sqrtRem = powRaw(integerNode(rem), rationalNode(1, 2));
+    if (coeff.isZero())
+        return integerNode(0);
+    if (coeff.isOne())
+        return sqrtRem;
+    return buildMul(coeff, {sqrtRem});
+}
+
+ExprPtr powerNumericRational(const Rat &base, const BigInt &en, const BigInt &ed) {
+    if (ed == 0)
+        throw SympyError("zero denominator in exponent");
+    if (en == 0)
+        return integerNode(1);
+    if (base.isZero()) {
+        if (en < 0)
+            throw SympyError("division by zero (negative power of zero)");
+        return integerNode(0);
+    }
+    if (base.isOne())
+        return integerNode(1);
+
+    if (ed == 1) {
+        const BigInt ae = absBig(en);
+        if (boost::multiprecision::msb(ae) > 24)
+            throw SympyError("integer exponent too large");
+        const unsigned long long e = ae.convert_to<unsigned long long>();
+        Rat r(powBig(base.n, e), powBig(base.d, e));
+        if (en < 0)
+            r = Rat(r.d, r.n);
+        return rationalNode(r.n, r.d);
+    }
+
+    // Negative radicands: handle square roots via the imaginary unit.
+    if (base.n < 0) {
+        if (ed == 2 && (en & 1) != 0) {
+            Rat positive(-base.n, base.d);
+            Rat expR(en, ed);
+            ExprPtr posRoot = powerNumericRational(positive, en, ed);
+            // I^en
+            long long mod = (en % 4).convert_to<long long>();
+            if (mod < 0)
+                mod += 4;
+            ExprPtr imag;
+            if (mod == 1)
+                imag = constantNode("I");
+            else if (mod == 3)
+                imag = integerNode(-1);
+            else if (mod == 2)
+                imag = integerNode(-1);
+            else
+                imag = integerNode(1);
+            (void)expR;
+            return buildMul(Rat(1), {imag, posRoot});
+        }
+        return powRaw(rationalNode(base.n, base.d),
+                      rationalNode(en, ed));
+    }
+
+    // First see whether numerator and denominator are exact q-th powers.
+    BigInt rn, rd;
+    if (exactNthRootBig(base.n, ed.convert_to<unsigned>(), rn) &&
+        exactNthRootBig(base.d, ed.convert_to<unsigned>(), rd)) {
+        Rat root(rn, rd);
+        return powerNumericRational(root, en, 1);
+    }
+
+    if (ed == 2) {
+        // sqrt(n/d) = sqrt(n*d)/d, then pull out square factors.
+        ExprPtr root = sqrtPositiveRat(base);
+        if (en == 1)
+            return root;
+        if (en == -1) {
+            // 1/sqrt(n/d) = sqrt(d/n) = sqrt(n*d)/n.
+            return sqrtPositiveRat(Rat(base.d, base.n));
+        }
+        if (en < 0) {
+            ExprPtr pos = powerNumericRational(base, -en, ed);
+            return powerImpl(pos, integerNode(-1));
+        }
+        // base**(en/2) = base**(en/2 integer part) * (sqrt(base) if odd).
+        BigInt half = en / 2;
+        ExprPtr rationalPart = powerNumericRational(base, half, 1);
+        if ((en & 1) == 0)
+            return rationalPart;
+        return mulImpl({rationalPart, root});
+    }
+
+    return powRaw(rationalNode(base.n, base.d), rationalNode(en, ed));
+}
+
+bool isImaginaryUnit(const ExprPtr &e) {
+    return e && e->kind == Kind::Constant && e->name == "I";
+}
+
+ExprPtr powerImpl(const ExprPtr &base, const ExprPtr &exponent) {
+    if (!base || !exponent)
+        throw SympyError("null expression in power");
+    if (isNumberNode(exponent)) {
+        Rat er;
+        numericRat(exponent, er);
+        if (er.isZero())
+            return integerNode(1);
+        if (er.isOne())
+            return base;
+
+        bool baseIsNum = isNumberNode(base);
+        Rat br;
+        if (baseIsNum) {
+            numericRat(base, br);
+            return powerNumericRational(br, er.n, er.d);
+        }
+
+        if (isImaginaryUnit(base) && er.isInteger()) {
+            long long mod = (er.n % 4).convert_to<long long>();
+            if (mod < 0)
+                mod += 4;
+            if (mod == 0)
+                return integerNode(1);
+            if (mod == 1)
+                return constantNode("I");
+            if (mod == 2)
+                return integerNode(-1);
+            return buildMul(Rat(-1), {constantNode("I")});
+        }
+
+        if (base->kind == Kind::Integer) {
+            return powerNumericRational(Rat(base->num), er.n, er.d);
+        }
+
+        if (er.isInteger()) {
+            if (base->kind == Kind::Mul) {
+                std::vector<ExprPtr> parts;
+                for (const auto &f : base->args)
+                    parts.push_back(powerImpl(f, exponent));
+                return mulImpl(parts);
+            }
+            if (base->kind == Kind::Pow) {
+                ExprPtr innerBase = base->args[0];
+                ExprPtr innerExp = base->args[1];
+                ExprPtr newExp = mulImpl({innerExp, exponent});
+                return powerImpl(innerBase, newExp);
+            }
+        }
+    } else {
+        if (isNumberNode(base)) {
+            Rat br;
+            numericRat(base, br);
+            if (br.isOne())
+                return integerNode(1);
+            if (br.isZero())
+                return integerNode(0);
+        }
+    }
+
+    return powRaw(base, exponent);
+}
+
+ExprPtr functionImpl(const std::string &rawName, const ExprPtr &arg) {
+    if (!arg)
+        throw SympyError("null function argument");
+
+    std::string name = rawName;
+    if (name == "ln" || name == "ln_")
+        name = "log";
+    if (name == "sqrt")
+        return powerImpl(arg, rationalNode(1, 2));
+
+    if (isNumberNode(arg)) {
+        Rat r;
+        numericRat(arg, r);
+        if (name == "sin" && r.isZero())
+            return integerNode(0);
+        if (name == "tan" && r.isZero())
+            return integerNode(0);
+        if (name == "cos" && r.isZero())
+            return integerNode(1);
+        if (name == "exp" && r.isZero())
+            return integerNode(1);
+        if (name == "log" && r.isOne())
+            return integerNode(0);
+        if (name == "abs") {
+            if (r.sign() < 0)
+                return rationalNode(-r.n, r.d);
+            return rationalNode(r.n, r.d);
+        }
+        if (r.sign() < 0) {
+            ExprPtr posArg = rationalNode(-r.n, r.d);
+            if (name == "sin" || name == "tan")
+                return buildMul(Rat(-1), {functionImpl(name, posArg)});
+            if (name == "cos" || name == "abs")
+                return functionImpl(name, posArg);
+        }
+    }
+
+    // Even/odd symmetry for symbolic negative arguments: sin(-x) -> -sin(x),
+    // cos(-x) -> cos(x), tan(-x) -> -tan(x).
+    if (name == "sin" || name == "cos" || name == "tan") {
+        SplitTerm argSplit = splitCoeff(arg);
+        if (argSplit.coeff.sign() < 0) {
+            ExprPtr posArg = buildTerm(-argSplit.coeff, argSplit.body);
+            ExprPtr folded = functionImpl(name, posArg);
+            if (name == "cos")
+                return folded;
+            return buildMul(Rat(-1), {folded});
+        }
+    }
+
+    if (name == "log" && arg->kind == Kind::Constant && arg->name == "E")
+        return integerNode(1);
+    if (name == "exp" && arg->kind == Kind::Function && arg->name == "log" &&
+        arg->args.size() == 1)
+        return arg->args[0];
+
+    // Exact trigonometric values for rational multiples of pi.
+    if ((name == "sin" || name == "cos" || name == "tan") &&
+        arg->kind != Kind::Add) {
+        Rat k(0);
+        bool isPiMultiple = false;
+        if (arg->kind == Kind::Constant && arg->name == "pi") {
+            k = Rat(1);
+            isPiMultiple = true;
+        } else if (arg->kind == Kind::Mul) {
+            Rat c(1);
+            bool onlyPi = false;
+            std::size_t start = 0;
+            if (!arg->args.empty() && isNumberNode(arg->args[0])) {
+                numericRat(arg->args[0], c);
+                start = 1;
+            }
+            if (arg->args.size() == start + 1 &&
+                arg->args[start]->kind == Kind::Constant &&
+                arg->args[start]->name == "pi") {
+                k = c;
+                onlyPi = true;
+            }
+            isPiMultiple = onlyPi;
+        }
+        if (isPiMultiple) {
+            // Reduce k modulo 2 so that k lies in [0, 2).
+            Rat reduced = k - Rat(2) * Rat((k / Rat(2)).n / (k / Rat(2)).d);
+            if (reduced.sign() < 0)
+                reduced = reduced + Rat(2);
+            if (reduced.n >= 2 * reduced.d)
+                reduced = reduced - Rat(2);
+            auto isMultiple = [](const BigInt &a, const BigInt &b) { return a % b == 0; };
+
+            auto sqrtMul = [&](long long num, long long den, long long rad) -> ExprPtr {
+                return buildMul(Rat(num, den),
+                                {powRaw(integerNode(rad), rationalNode(1, 2))});
+            };
+            auto sinValue = [&](const Rat &r) -> ExprPtr {
+                const BigInt &p = r.n;
+                const BigInt &q = r.d;
+                if (p == 0 || p == q || p == 2 * q)
+                    return integerNode(0);
+                if (q == 1)
+                    return integerNode(0);
+                if (!isMultiple(p * 12, q))
+                    return nullptr;
+                const int idx = static_cast<int>(((p * 12) / q).convert_to<int>()) % 24;
+                // Common angles whose sine is expressible with square roots.
+                switch (idx) {
+                case 0: return integerNode(0);                 // 0
+                case 2: return rationalNode(1, 2);             // pi/6
+                case 3: return sqrtMul(1, 2, 2);               // pi/4
+                case 4: return sqrtMul(1, 2, 3);               // pi/3
+                case 6: return integerNode(1);                 // pi/2
+                case 8: return sqrtMul(1, 2, 3);               // 2pi/3
+                case 9: return sqrtMul(1, 2, 2);               // 3pi/4
+                case 10: return rationalNode(1, 2);            // 5pi/6
+                case 12: return integerNode(0);                // pi
+                case 14: return rationalNode(-1, 2);           // 7pi/6
+                case 15: return sqrtMul(-1, 2, 2);             // 5pi/4
+                case 16: return sqrtMul(-1, 2, 3);             // 4pi/3
+                case 18: return integerNode(-1);               // 3pi/2
+                case 20: return sqrtMul(-1, 2, 3);             // 5pi/3
+                case 21: return sqrtMul(-1, 2, 2);             // 7pi/4
+                case 22: return rationalNode(-1, 2);           // 11pi/6
+                default:
+                    return nullptr;
+                }
+            };
+            auto cosValue = [&](const Rat &r) -> ExprPtr {
+                return sinValue(r + Rat(1, 2));
+            };
+            if (name == "sin") {
+                if (ExprPtr v = sinValue(reduced))
+                    return v;
+            } else if (name == "cos") {
+                if (ExprPtr v = cosValue(reduced))
+                    return v;
+            } else if (name == "tan") {
+                ExprPtr s = sinValue(reduced);
+                ExprPtr c = cosValue(reduced);
+                Rat cn;
+                if (s && c && numericRat(c, cn) && !cn.isZero())
+                    return div(s, c);
+                // tan(pi/4) etc. when cosine is not rational: use s/c when both
+                // are exact square-root expressions.
+                if (s && c)
+                    return simplifyImpl(div(s, c));
+            }
+        }
+    }
+
+    auto e = makeNode(Kind::Function);
+    e->name = name;
+    e->args = {arg};
+    return e;
+}
+
