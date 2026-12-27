@@ -1285,6 +1285,14 @@ private Expr powerNumericRational(Rat base, Bigint4dpp en, Bigint4dpp ed)
         if (ae.bitLength() > 25)
             throw new SympyException("integer exponent too large");
         ulong e = ae.toUlong();
+        enum size_t MAX_POWER_RESULT_BITS = 2_000_000;
+        size_t baseBits = base.n.bitLength();
+        if (base.d.bitLength() > baseBits)
+            baseBits = base.d.bitLength();
+        if (baseBits == 0)
+            baseBits = 1;
+        if (e > MAX_POWER_RESULT_BITS / baseBits)
+            throw new SympyException("power result too large");
         Rat r = makeRat(powBig(base.n, e), powBig(base.d, e));
         if (en.isNegative())
             r = makeRat(Bigint4dpp.copyOf(r.d), Bigint4dpp.copyOf(r.n));
@@ -2556,6 +2564,8 @@ private Token[] tokenize(string text)
                 while (i < text.length && isAsciiDigit(text[i]))
                     ++i;
             }
+            if (i < text.length && text[i] == '.')
+                throw new SympyException("invalid number at position " ~ longToString(cast(long) start));
             Token t;
             t.type = TokType.number;
             t.text = text[start .. i];
@@ -2709,10 +2719,13 @@ private Expr parseDecimalLiteral(string text, size_t pos)
     return rationalNode(n, scale);
 }
 
+private enum size_t MAX_PARSE_DEPTH = 1024;
+
 private struct Parser
 {
     Token[] toks;
     size_t pos;
+    size_t depth;
 
     Token peek(size_t offset = 0)
     {
@@ -2742,6 +2755,9 @@ private struct Parser
 
     Expr parseExpr()
     {
+        if (depth >= MAX_PARSE_DEPTH)
+            throw new SympyException("expression nesting too deep");
+        ++depth;
         Expr left = parseTerm();
         while (peek().type == TokType.plus || peek().type == TokType.minus)
         {
@@ -2749,6 +2765,7 @@ private struct Parser
             Expr right = parseTerm();
             left = t == TokType.plus ? addImpl([left, right]) : addImpl([left, negExpr(right)]);
         }
+        --depth;
         return left;
     }
 
@@ -2785,21 +2802,35 @@ private struct Parser
 
     Expr parseUnary()
     {
-        if (match(TokType.plus))
-            return parseUnary();
-        if (match(TokType.minus))
-            return negExpr(parseUnary());
-        return parsePower();
+        bool negate = false;
+        while (true)
+        {
+            if (match(TokType.plus))
+                continue;
+            if (match(TokType.minus))
+            {
+                negate = !negate;
+                continue;
+            }
+            break;
+        }
+        Expr e = parsePower();
+        return negate ? negExpr(e) : e;
     }
 
     Expr parsePower()
     {
+        if (depth >= MAX_PARSE_DEPTH)
+            throw new SympyException("expression nesting too deep");
+        ++depth;
         Expr base = parsePrimary();
         if (match(TokType.pow))
         {
             Expr exponent = parseUnary();
+            --depth;
             return powerImpl(base, exponent);
         }
+        --depth;
         return base;
     }
 
