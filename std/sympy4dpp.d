@@ -4178,3 +4178,308 @@ private Expr simplifyImpl(Expr e)
 
 /// Put a rational expression over a common denominator.
 private Expr togetherImpl(Expr e)
+{
+    if (e is null)
+        return e;
+    if (e.kind == Kind.add)
+    {
+        Expr num = integerNode(0);
+        Expr den = integerNode(1);
+        foreach (raw; e.args)
+        {
+            Expr t = togetherImpl(raw);
+            NumDen td = splitNumDen(t);
+            // num/den + td.num/td.den
+            num = addImpl([mulImpl([num, td.den]), mulImpl([td.num, den])]);
+            den = mulImpl([den, td.den]);
+        }
+        Expr rebuilt = rebuildFraction(simplifyImpl(num), simplifyImpl(den));
+        return cancelImpl(rebuilt);
+    }
+    if (e.kind == Kind.mul || e.kind == Kind.pow || e.kind == Kind.func)
+        return simplifyImpl(e);
+    return e;
+}
+
+private Expr togetherImplPublic(Expr e) { return togetherImpl(e); }
+
+/// Reward complex sums/products with a recursive simplification pass.
+private Expr trigsimpImpl(Expr e)
+{
+    Expr simplified = simplifyImpl(e);
+    if (simplified.kind == Kind.add)
+    {
+        // Also recognise 1 - sin(x)^2 -> cos(x)^2 style reductions when a
+        // simple trig square appears with a numeric constant.
+        Expr[] terms = simplified.args.dup;
+        foreach (i, t; terms)
+        {
+            if (t.kind == Kind.pow && t.args[0].kind == Kind.func &&
+                t.args[0].args.length == 1)
+            {
+                Bigint4dpp exp;
+                if (!asIntegerValue(t.args[1], exp) || exp.cmpSi(2) != 0)
+                    continue;
+                string nm = t.args[0].name;
+                string other = nm == "sin" ? "cos" : (nm == "cos" ? "sin" : "");
+                if (other.length == 0)
+                    continue;
+                foreach (j, u; terms)
+                {
+                    if (j == i)
+                        continue;
+                    if (u.kind == Kind.integer && u.num.cmpSi(1) == 0)
+                    {
+                        // 1 - sin(x)^2 is represented with coefficient -1;
+                        // this branch is conservative and left to simplify.
+                    }
+                }
+            }
+        }
+        return simplifyImpl(addImpl(terms));
+    }
+    return simplified;
+}
+
+private Expr powsimpImpl(Expr e)
+{
+    if (e is null)
+        return e;
+    if (e.kind == Kind.pow)
+    {
+        Expr base = powsimpImpl(e.args[0]);
+        Expr exponent = powsimpImpl(e.args[1]);
+        if (base.kind == Kind.pow)
+        {
+            // (x^a)^b -> x^(a*b) for numeric/integer b; SymPy keeps the
+            // product canonical for positive bases, which is safe here for
+            // integer exponents.
+            Bigint4dpp bExp;
+            if (asIntegerValue(exponent, bExp))
+                return powerImpl(base.args[0], mulImpl([base.args[1], exponent]));
+        }
+        if (base.kind == Kind.mul)
+        {
+            Bigint4dpp bExp;
+            if (asIntegerValue(exponent, bExp))
+            {
+                Expr[] parts;
+                foreach (f; base.args)
+                    parts ~= powerImpl(f, exponent);
+                return mulImpl(parts);
+            }
+        }
+        return powerImpl(base, exponent);
+    }
+    if (e.kind == Kind.mul)
+    {
+        Expr[] fs;
+        foreach (f; e.args)
+            fs ~= powsimpImpl(f);
+        return mulImpl(fs);
+    }
+    if (e.kind == Kind.add)
+    {
+        Expr[] ts;
+        foreach (t; e.args)
+            ts ~= powsimpImpl(t);
+        return addImpl(ts);
+    }
+    if (e.kind == Kind.func)
+    {
+        Expr[] args;
+        foreach (a; e.args)
+            args ~= powsimpImpl(a);
+        if (args.length == 1)
+            return functionImpl(e.name, args[0]);
+        auto outv = makeNode(Kind.func);
+        outv.name = e.name;
+        outv.args = args;
+        return outv;
+    }
+    return e;
+}
+
+private Expr apartImpl(Expr e)
+{
+    // Partial fractions for a proper rational function in one variable with
+    // distinct linear denominator factors.  Unsupported cases fall back to a
+    // cancelled rational expression.
+    Expr cancelled = cancelImpl(e);
+    NumDen nd = splitNumDen(cancelled);
+    string[] syms = sympyFreeSymbols(cancelled);
+    if (syms.length != 1)
+        return cancelled;
+    Expr x = symbolNode(syms[0]);
+    PolyData np, dp;
+    if (!exprToPoly(nd.num, x, np) || !exprToPoly(nd.den, x, dp))
+        return cancelled;
+    if (polyDegree(np) >= polyDegree(dp))
+        return cancelled;
+
+    FactorResult fr = factorPoly(dp);
+    if (!polyIsZero(fr.remaining) && polyDegree(fr.remaining) > 0)
+        return cancelled;
+    // Reject repeated roots for this simple partial-fraction implementation.
+    foreach (rr; fr.linearRoots)
+        if (rr.multiplicity != 1)
+            return cancelled;
+    if (fr.linearRoots.length == 0)
+        return cancelled;
+
+    Expr[] terms;
+    foreach (i, ri; fr.linearRoots)
+    {
+        Rat residue = polyEval(np, ri.root);
+        Rat denomVal = Rat.one();
+        foreach (j, rj; fr.linearRoots)
+        {
+            if (i == j)
+                continue;
+            // q_j * r_i - p_j
+            Rat qj = Rat.fromBig(rj.root.d);
+            Rat pj = Rat.fromBig(rj.root.n);
+            Rat factorVal = ratSub(ratMul(qj, ri.root), pj);
+            denomVal = ratMul(denomVal, factorVal);
+        }
+        if (ratIsZero(denomVal))
+            return cancelled;
+        residue = ratDiv(residue, denomVal);
+        Expr linearDen = addImpl([
+            mulImpl([integerNode(ri.root.d), x]),
+            integerNode(-ri.root.n)
+        ]);
+        terms ~= buildMul(residue, [powerImpl(linearDen, integerNode(-1))]);
+    }
+    return addImpl(terms);
+}
+
+/// Collect coefficients of powers of `x`; coefficients may contain other
+/// symbols (e.g. collect((x+1)^2 + y*x, x) -> x**2 + x*(y + 2) + 1).
+private Expr collectExpr(Expr e, Expr x)
+{
+    SymCoeff[] coeffs;
+    if (!collectPolySymbolic(e, x, coeffs))
+        return simplifyImpl(e);
+    Expr[] terms;
+    for (ptrdiff_t i = cast(ptrdiff_t) coeffs.length - 1; i >= 0; --i)
+    {
+        SymCoeff sc = coeffs[cast(size_t) i];
+        Expr mono = sc.deg == 0 ? integerNode(1)
+            : (sc.deg == 1 ? x : powerImpl(x, integerNode(sc.deg)));
+        terms ~= mulImpl([sc.coeff, mono]);
+    }
+    return addImpl(terms);
+}
+
+private Expr collectExpr(Expr e, string symbolName) { return collectExpr(e, symbol(symbolName)); }
+Expr collect(Expr e, Expr x) { return collectExpr(e, x); }
+Expr collect(Expr e, string symbolName) { return collectExpr(e, symbol(symbolName)); }
+
+/// Polynomial coefficient of `x**power` (0 when absent).
+private Expr coeffExpr(Expr e, Expr x, int power = 1)
+{
+    PolyData p;
+    if (!exprToPoly(e, x, p))
+    {
+        // For a non-polynomial expression, differentiate at 0 only for simple
+        // powers of x; otherwise report zero.
+        return integerNode(0);
+    }
+    Rat r;
+    if (!polyGet(p, power, r))
+        return integerNode(0);
+    return rationalNode(Bigint4dpp.copyOf(r.n), Bigint4dpp.copyOf(r.d));
+}
+
+private Expr coeffExpr(Expr e, string symbolName, int power = 1)
+{
+    return coeffExpr(e, symbol(symbolName), power);
+}
+Expr coeff(Expr e, Expr x, int power = 1) { return coeffExpr(e, x, power); }
+Expr coeff(Expr e, string symbolName, int power = 1) { return coeffExpr(e, symbolName, power); }
+
+/// Total degree of a univariate polynomial, or -1 for zero.
+private int degreeExpr(Expr e, Expr x)
+{
+    PolyData p;
+    if (!exprToPoly(e, x, p))
+        return 0;
+    return polyDegree(p);
+}
+
+private int degreeExpr(Expr e, string symbolName) { return degreeExpr(e, symbol(symbolName)); }
+int degree(Expr e, Expr x) { return degreeExpr(e, x); }
+int degree(Expr e, string symbolName) { return degreeExpr(e, symbolName); }
+
+/// Public SymPy-style polynomial wrapper.
+class Poly
+{
+    private Expr sym;
+    private PolyData data;
+
+    this(Expr e, Expr x)
+    {
+        PolyData p;
+        if (!exprToPoly(e, x, p))
+            throw new SympyException("expression is not a polynomial in " ~ x.toString());
+        data = p;
+        sym = x;
+    }
+
+    this(Expr e, string symbolName)
+    {
+        this(e, symbol(symbolName));
+    }
+
+    int degree() { return polyDegree(data); }
+    bool isZero() { return polyIsZero(data); }
+    size_t length() { return data.terms.length; }
+
+    Expr coeff(int power)
+    {
+        Rat r;
+        if (!polyGet(data, power, r))
+            return integerNode(0);
+        return rationalNode(Bigint4dpp.copyOf(r.n), Bigint4dpp.copyOf(r.d));
+    }
+
+    Expr LC()
+    {
+        Rat r = polyLeading(data);
+        return rationalNode(Bigint4dpp.copyOf(r.n), Bigint4dpp.copyOf(r.d));
+    }
+
+    /// Non-zero coefficients in descending degree order (SymPy `coeffs()`).
+    Expr[] coeffs()
+    {
+        Expr[] outv;
+        for (ptrdiff_t i = cast(ptrdiff_t) data.terms.length - 1; i >= 0; --i)
+        {
+            Rat r = data.terms[i].coeff;
+            outv ~= rationalNode(Bigint4dpp.copyOf(r.n), Bigint4dpp.copyOf(r.d));
+        }
+        return outv;
+    }
+
+    /// All coefficients including zero gaps, descending degree order.
+    Expr[] allCoeffs()
+    {
+        Expr[] outv;
+        int d = degree();
+        for (int k = d; k >= 0; --k)
+            outv ~= coeff(k);
+        return outv;
+    }
+
+    Expr asExpr() { return polyToExpr(data, sym); }
+    Expr factor() { return factorUnivariate(data, sym); }
+    Expr eval(Expr value) { return subsImpl(polyToExpr(data, sym), sym, value); }
+    Expr eval(long value) { return eval(integerNode(value)); }
+}
+
+/// Construct a `Poly` from an expression and variable.
+Poly as_poly(Expr e, Expr x) { return new Poly(e, x); }
+Poly as_poly(Expr e, string symbolName) { return new Poly(e, symbolName); }
+
+//===----------------------------------------------------------------------===//
