@@ -680,4 +680,76 @@ public:
         return toString(10);
     }
 
+    /// Number of significant bits in the magnitude (0 for zero).
+    size_t bitLength() const pure nothrow @safe
+    {
+        if (d.length == 0)
+            return 0;
+        return (d.length - 1) * 32 + (cast(size_t) bsrLocal(d[d.length - 1]) + 1);
+    }
+
+    alias sizeInBits = bitLength;
+
+    /// GMP-style `mpz_sizeinbase` for radix 2..62.
+    size_t sizeInBase(int base) const pure @safe
+    {
+        if (base < 2 || base > 62)
+            return 0;
+        if (d.length == 0)
+            return 1;
+        if (base == 2)
+            return bitLength() + (neg ? 1 : 0);
+        return toString(base).length - (neg ? 1 : 0);
+    }
+
+    bool testBit(size_t bit) const pure nothrow @safe
+    {
+        size_t li = bit >> 5;
+        if (li >= d.length)
+            return false;
+        return ((d[li] >> (bit & 31)) & 1) != 0;
+    }
+
+    private void ensureLimbs(size_t n) pure nothrow @safe
+    {
+        if (d.length < n)
+            d.length = n;
+    }
+
+    void setBit(size_t bit) pure nothrow @safe
+    {
+        ensureLimbs((bit >> 5) + 1);
+        d[bit >> 5] |= (1u << (bit & 31));
+        if (d.length > 0)
+            neg = neg; // sign unchanged
+    }
+
+    void clrBit(size_t bit) pure nothrow @safe
+    {
+        size_t li = bit >> 5;
+        if (li < d.length)
+        {
+            d[li] &= ~(1u << (bit & 31));
+            normalize();
+        }
+    }
+
+    void combit(size_t bit) pure nothrow @safe
+    {
+        if (testBit(bit))
+            clrBit(bit);
+        else
+            setBit(bit);
+    }
+
+    size_t popcount() const pure nothrow @safe
+    {
+        if (neg)
+            return size_t.max; // GMP: mpz_popcount returns ULONG_MAX for negatives
+        size_t c = 0;
+        foreach (v; d)
+            c += popcnt32(v);
+        return c;
+    }
+
 }
