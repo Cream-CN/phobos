@@ -581,4 +581,60 @@ struct RealInf
         return makeNormalized(p, q, exp - o.exp - S, neg != o.neg);
     }
 
+    /// Square root rounded to the current precision. Negative values yield NaN.
+    RealInf sqrt() const pure nothrow @safe
+    {
+        if (kind == Kind.nan)
+            return nan(prec);
+        if (kind == Kind.infinity)
+        {
+            if (neg)
+                return nan(prec);
+            return infinity(false, prec);
+        }
+        if (isZero())
+            return zero(prec);
+        if (neg)
+            return nan(prec);
+        size_t target = prec + 3;
+        size_t bl = mant.bitLength();
+        size_t S = 2 * target - bl;
+        if (S < 2) S = 2;
+        // exp - S must be even for an exact integer exponent.
+        if (((exp - cast(long) S) & 1) != 0)
+            S += 1;
+        Bigint4dpp shifted = Bigint4dpp.copyOf(mant);
+        shifted.mul2Exp(S);
+        Bigint4dpp q, rem;
+        shifted.sqrtRem(q, rem);
+        if (!rem.isZero())
+            q.addUi(1); // sticky marker
+        return makeNormalized(prec, q, (exp - cast(long) S) / 2, false);
+    }
+
+    /// Raises this value to an integer power.
+    RealInf pow(long n) const pure nothrow @safe
+    {
+        if (n == 0)
+            return fromLong(1, prec);
+        if (n < 0)
+        {
+            RealInf inv = fromLong(1, prec);
+            inv = inv / this;
+            return inv.pow(-n);
+        }
+        RealInf base = this;
+        RealInf result = fromLong(1, prec);
+        ulong e = cast(ulong) n;
+        while (e != 0)
+        {
+            if (e & 1)
+                result = result * base;
+            e >>= 1;
+            if (e != 0)
+                base = base * base;
+        }
+        return result;
+    }
+
 }
