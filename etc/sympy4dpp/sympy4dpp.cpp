@@ -1886,3 +1886,90 @@ ExprPtr parse(const std::string &text) {
     return parser.parse();
 }
 
+//===----------------------------------------------------------------------===//
+// Expansion
+//===----------------------------------------------------------------------===//
+
+namespace {
+
+ExprPtr expandProduct(const ExprPtr &a, const ExprPtr &b) {
+    if ((isInteger(a) && a->num == 0) || (isInteger(b) && b->num == 0))
+        return integerNode(0);
+    const std::vector<ExprPtr> aTerms =
+        a->kind == Kind::Add ? a->args : std::vector<ExprPtr>{a};
+    const std::vector<ExprPtr> bTerms =
+        b->kind == Kind::Add ? b->args : std::vector<ExprPtr>{b};
+    std::vector<ExprPtr> out;
+    out.reserve(aTerms.size() * bTerms.size());
+    for (const auto &x : aTerms)
+        for (const auto &y : bTerms)
+            out.push_back(mulImpl({x, y}));
+    return addImpl(out);
+}
+
+ExprPtr expandIntegerPower(const ExprPtr &base, unsigned long long n) {
+    ExprPtr result = integerNode(1);
+    ExprPtr power = base;
+    while (n != 0) {
+        if (n & 1ULL)
+            result = expandProduct(result, power);
+        n >>= 1ULL;
+        if (n != 0)
+            power = expandProduct(power, power);
+    }
+    return result;
+}
+
+ExprPtr expandImpl(const ExprPtr &e) {
+    if (!e)
+        return e;
+    switch (e->kind) {
+    case Kind::Integer:
+    case Kind::Rational:
+    case Kind::Symbol:
+    case Kind::Constant:
+        return e;
+    case Kind::Add: {
+        std::vector<ExprPtr> out;
+        out.reserve(e->args.size());
+        for (const auto &a : e->args)
+            out.push_back(expandImpl(a));
+        return addImpl(out);
+    }
+    case Kind::Mul: {
+        ExprPtr acc = integerNode(1);
+        for (const auto &f : e->args)
+            acc = expandProduct(acc, expandImpl(f));
+        return acc;
+    }
+    case Kind::Pow: {
+        ExprPtr base = expandImpl(e->args[0]);
+        ExprPtr exponent = e->args[1];
+        BigInt n;
+        if (asIntegerValue(exponent, n) && n > 0 && base->kind == Kind::Add) {
+            if (boost::multiprecision::msb(n) > 12)
+                throw SympyError("power too large to expand");
+            return expandIntegerPower(base, n.convert_to<unsigned long long>());
+        }
+        return powerImpl(base, expandImpl(exponent));
+    }
+    case Kind::Function: {
+        std::vector<ExprPtr> args;
+        args.reserve(e->args.size());
+        for (const auto &a : e->args)
+            args.push_back(expandImpl(a));
+        if (args.size() == 1)
+            return functionImpl(e->name, args[0]);
+        auto out = makeNode(Kind::Function);
+        out->name = e->name;
+        out->args = std::move(args);
+        return out;
+    }
+    }
+    return e;
+}
+
+} // namespace
+
+ExprPtr expand(const ExprPtr &e) { return expandImpl(e); }
+
