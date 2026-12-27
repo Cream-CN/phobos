@@ -1917,3 +1917,92 @@ private Expr mulImpl(Expr[] factors)
 }
 
 //===----------------------------------------------------------------------===//
+// Inspection helpers
+//===----------------------------------------------------------------------===//
+
+private bool sympyHasSymbol(Expr e, string name)
+{
+    if (e is null)
+        return false;
+    if (e.kind == Kind.symbol)
+        return e.name == name;
+    foreach (a; e.args)
+        if (sympyHasSymbol(a, name))
+            return true;
+    return false;
+}
+
+private bool containsExpr(Expr e, Expr needle)
+{
+    if (e is null)
+        return false;
+    if (compareExpr(e, needle) == 0)
+        return true;
+    foreach (a; e.args)
+        if (containsExpr(a, needle))
+            return true;
+    return false;
+}
+
+private void collectFreeSymbols(Expr e, ref string[] names)
+{
+    if (e is null)
+        return;
+    if (e.kind == Kind.symbol)
+    {
+        foreach (existing; names)
+            if (existing == e.name)
+                return;
+        names ~= e.name;
+        return;
+    }
+    foreach (a; e.args)
+        collectFreeSymbols(a, names);
+}
+
+private string[] sympyFreeSymbols(Expr e)
+{
+    string[] names;
+    collectFreeSymbols(e, names);
+    // Lexicographic sort (C++ std::set order).
+    for (size_t i = 1; i < names.length; ++i)
+    {
+        string key = names[i];
+        size_t j = i;
+        while (j > 0 && key < names[j - 1])
+        {
+            names[j] = names[j - 1];
+            --j;
+        }
+        names[j] = key;
+    }
+    return names;
+}
+
+private bool sympyIsConstant(Expr e)
+{
+    if (e is null)
+        return true;
+    if (e.kind == Kind.symbol)
+        return false;
+    foreach (a; e.args)
+        if (!sympyIsConstant(a))
+            return false;
+    return true;
+}
+
+private void collectAtoms(Expr e, ref Expr[] outAtoms)
+{
+    if (e is null)
+        return;
+    if (e.kind == Kind.integer || e.kind == Kind.rational ||
+        e.kind == Kind.symbol || e.kind == Kind.constant)
+    {
+        outAtoms ~= e;
+        return;
+    }
+    foreach (a; e.args)
+        collectAtoms(a, outAtoms);
+}
+
+//===----------------------------------------------------------------------===//
