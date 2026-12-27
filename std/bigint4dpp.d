@@ -1569,6 +1569,7 @@ public:
         return h;
     }
 }
+
 /***************************************************************
  * GMP-style free function interface (mpz_* names)
  ***************************************************************/
@@ -1938,3 +1939,122 @@ void mpz_sqrtrem(ref Bigint4dpp rop, ref Bigint4dpp r, const ref Bigint4dpp op) 
 /***************************************************************
  * BigintX: 1..65536 bit fixed-width integer (Zig-like uN/iN)
  ***************************************************************/
+/**
+ * Fixed-width integer with 1..65536 bits.
+ */
+struct BigintX(uint Bits, bool Signed = false) if (Bits >= 1 && Bits <= 65536)
+{
+    static enum uint bitWidth = Bits;
+    static enum bool isSigned = Signed;
+
+private:
+    Bigint4dpp value; // canonical unsigned bit pattern in [0, 2^Bits)
+
+    void wrap() pure nothrow @safe
+    {
+        // Mask to Bits bits.
+        if (value.isZero())
+            return;
+        Bigint4dpp mask = Bigint4dpp(1);
+        mask.mul2Exp(Bits);
+        mask.subUi(1);
+        value.bitAnd(mask);
+    }
+
+    static Bigint4dpp signedValueOf(const ref Bigint4dpp raw) pure nothrow @safe
+    {
+        if (raw.isZero())
+            return Bigint4dpp.zero();
+        if (raw.testBit(Bits - 1))
+        {
+            Bigint4dpp twoPow = Bigint4dpp(1);
+            twoPow.mul2Exp(Bits);
+            twoPow.sub(raw);
+            twoPow.negate();
+            return twoPow;
+        }
+        return raw;
+    }
+
+    Bigint4dpp interpretation() const pure nothrow @safe
+    {
+        static if (Signed)
+            return signedValueOf(value);
+        else
+            return value;
+    }
+
+    static uint digitsNeeded() pure nothrow @safe
+    {
+        return (Bits + 31) / 32;
+    }
+
+public:
+    /// Constructs zero.
+    this(long v) pure nothrow @safe
+    {
+        Bigint4dpp t = Bigint4dpp(v);
+        value = t;
+        wrap();
+    }
+
+    static BigintX zero() pure nothrow @safe
+    {
+        BigintX r;
+        return r;
+    }
+
+    static BigintX one() pure nothrow @safe
+    {
+        BigintX r;
+        r.value = Bigint4dpp(1);
+        return r;
+    }
+
+    /// Maximum representable value (2^Bits-1 for unsigned, 2^(Bits-1)-1 for signed).
+    static BigintX maxValue() pure nothrow @safe
+    {
+        Bigint4dpp m = Bigint4dpp(1);
+        static if (Signed)
+            m.mul2Exp(Bits - 1);
+        else
+            m.mul2Exp(Bits);
+        m.subUi(1);
+        BigintX r;
+        r.value = m;
+        return r;
+    }
+
+    /// Minimum representable value (0 for unsigned, -2^(Bits-1) for signed).
+    static BigintX minValue() pure nothrow @safe
+    {
+        BigintX r;
+        static if (!Signed)
+            return r;
+        // bit pattern 100..0
+        Bigint4dpp m = Bigint4dpp(1);
+        m.mul2Exp(Bits - 1);
+        r.value = m;
+        return r;
+    }
+
+    static BigintX fromBigint(Bigint4dpp x) pure nothrow @safe
+    {
+        BigintX r;
+        r.value = x;
+        r.wrap();
+        return r;
+    }
+
+    static BigintX fromUlong(ulong v) pure nothrow @safe
+    {
+        return fromBigint(Bigint4dpp.fromUlong(v));
+    }
+
+    static BigintX fromString(const(char)[] s, int radix = 10) pure @safe
+    {
+        return fromBigint(Bigint4dpp.fromString(s, radix));
+    }
+
+    /// Raw unsigned bit pattern as an arbitrary precision integer.
+}
