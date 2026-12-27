@@ -555,4 +555,129 @@ public:
         this = Bigint4dpp(v);
     }
 
+    /// GMP-compatible string parser. Throws BigintException on bad input.
+    void setStr(const(char)[] str, int radix = 10) pure @safe
+    {
+        clear();
+        size_t i = 0;
+        while (i < str.length && (str[i] == ' ' || str[i] == '\t' || str[i] == '\n' || str[i] == '\r'))
+            ++i;
+        bool negative = false;
+        if (i < str.length && (str[i] == '+' || str[i] == '-'))
+        {
+            negative = str[i] == '-';
+            ++i;
+        }
+        int base = radix;
+        if (base == 0)
+        {
+            if (i + 1 < str.length && str[i] == '0' && (str[i + 1] == 'x' || str[i + 1] == 'X'))
+            {
+                base = 16;
+                i += 2;
+            }
+            else if (i + 1 < str.length && str[i] == '0' && (str[i + 1] == 'b' || str[i + 1] == 'B'))
+            {
+                base = 2;
+                i += 2;
+            }
+            else if (i < str.length && str[i] == '0')
+            {
+                base = 8;
+            }
+            else
+            {
+                base = 10;
+            }
+        }
+        else if (base == 16 && i + 1 < str.length && str[i] == '0' && (str[i + 1] == 'x' || str[i + 1] == 'X'))
+        {
+            i += 2;
+        }
+        else if (base == 2 && i + 1 < str.length && str[i] == '0' && (str[i + 1] == 'b' || str[i + 1] == 'B'))
+        {
+            i += 2;
+        }
+        if (base < 2 || base > 62)
+            throw new BigintException("Bigint4dpp: radix must be 0 or 2..62");
+        bool any = false;
+        for (; i < str.length; ++i)
+        {
+            char c = str[i];
+            if (c == '_')
+                continue;
+            if (c == ' ' || c == '\t' || c == '\n' || c == '\r')
+            {
+                // allow trailing whitespace only
+                size_t k = i + 1;
+                while (k < str.length && (str[k] == ' ' || str[k] == '\t' || str[k] == '\n' || str[k] == '\r'))
+                    ++k;
+                if (k != str.length)
+                    throw new BigintException("Bigint4dpp: invalid character in string");
+                break;
+            }
+            int dv = digitValue(c);
+            if (dv < 0 || dv >= base)
+                throw new BigintException("Bigint4dpp: invalid digit for radix");
+            mulSmallAdd(cast(uint) base, cast(uint) dv);
+            any = true;
+        }
+        if (!any)
+            throw new BigintException("Bigint4dpp: no digits in string");
+        normalize();
+        if (neg && d.length == 0)
+            neg = false;
+        else if (negative && d.length != 0)
+            neg = true;
+    }
+
+    bool trySetStr(const(char)[] str, int radix = 10) pure nothrow @safe
+    {
+        try
+        {
+            setStr(str, radix);
+            return true;
+        }
+        catch (Exception)
+        {
+            clear();
+            return false;
+        }
+    }
+
+    /// Converts to a string in the given radix (2..62, default 10).
+    string toString(int radix = 10) const pure @safe
+    {
+        if (radix < 2 || radix > 62)
+            throw new BigintException("Bigint4dpp: radix must be 2..62");
+        if (d.length == 0)
+            return "0";
+        auto tmp = d.dup;
+        char[] buf;
+        while (tmp.length > 0)
+        {
+            ulong rem = 0;
+            for (size_t i = tmp.length; i-- > 0;)
+            {
+                ulong cur = (rem << 32) | tmp[i];
+                tmp[i] = cast(uint)(cur / radix);
+                rem = cur % radix;
+            }
+            buf ~= digitChar(cast(uint) rem);
+            while (tmp.length > 0 && tmp[tmp.length - 1] == 0)
+                --tmp.length;
+        }
+        if (neg)
+            buf ~= '-';
+        char[] outb = new char[buf.length];
+        foreach (i; 0 .. buf.length)
+            outb[i] = buf[buf.length - 1 - i];
+        return outb.idup;
+    }
+
+    string toDecimal() const pure @safe
+    {
+        return toString(10);
+    }
+
 }
