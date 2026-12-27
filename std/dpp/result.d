@@ -121,4 +121,24 @@ struct Result(T, E = string)
         alias R = Result!(T, U);
         return _isOk ? R.ok(_value) : R.err(fun(_error));
     }
+
+    /**
+     * Chain another result-producing operation.  The callback receives the
+     * value only when this result is successful.
+     */
+    auto andThen(F)(F next) const
+    {
+        alias R = typeof(next(_value));
+        return _isOk ? next(_value) : R.err(_error);
+    }
+
+    /**
+     * Chain an error-recovery operation.  The callback receives the error
+     * only when this result is failed.
+     */
+    auto orElse(F)(F fallback) const
+    {
+        alias R = typeof(fallback(_error));
+        return _isOk ? R.ok(_value) : fallback(_error);
+    }
 }
