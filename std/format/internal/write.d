@@ -3284,12 +3284,15 @@ T getNth(string kind, alias Condition, T, A...)(uint index, A args)
     }
 }
 
-private bool needToSwapEndianess(Char)(scope const ref FormatSpec!Char f)
+private bool needToSwapEndianess(Char)(scope const ref FormatSpec!Char f) pure nothrow @nogc @safe
 {
-    import std.system : endian, Endian;
-
-    return endian == Endian.littleEndian && f.flPlus
-        || endian == Endian.bigEndian && f.flDash;
+    // `std.system.endian` is a mutable module variable even though its value
+    // is fixed at compile time; reading it directly would make this helper
+    // impure and break purity inference for `FormatSpec.toString`.
+    version (LittleEndian)
+        return f.flPlus;
+    else
+        return f.flDash;
 }
 
 void writeAligned(Writer, T, Char)(auto ref Writer w, T s, scope const ref FormatSpec!Char f)
