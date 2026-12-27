@@ -160,3 +160,28 @@ struct Result(T, E = string)
             onErr(_error);
     }
 }
+
+/// True when `R` is a `Result` instantiation.
+template isResult(R)
+{
+    enum isResult = is(R : Result!(T, E), T, E);
+}
+
+unittest
+{
+    alias R = Result!(int, string);
+    auto good = R.ok(20);
+    auto bad = R.err("nope");
+
+    assert(good.isOk && !good.isErr && good.hasValue);
+    assert(bad.isErr && !bad.isOk);
+    assert(good.unwrap() == 20);
+    assert(bad.unwrapOr(7) == 7);
+    assert(bad.unwrapOrElse((string e) => cast(int) e.length) == 4);
+    assert(good.map((int x) => x + 1).unwrap() == 21);
+    assert(bad.map((int x) => x + 1).isErr);
+    assert(bad.mapErr((string e) => cast(int) e.length).unwrapErr() == 4);
+    assert(good.match((int x) => x * 2, (string s) => -1) == 40);
+    assert(bad.match((int x) => x * 2, (string s) => -1) == -1);
+    assert(isResult!R && !isResult!int);
+}
