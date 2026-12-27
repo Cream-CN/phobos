@@ -1122,3 +1122,84 @@ ExprPtr mulImpl(std::vector<ExprPtr> factors) {
 
 } // namespace
 
+//===----------------------------------------------------------------------===//
+// Inspection
+//===----------------------------------------------------------------------===//
+
+bool equals(const ExprPtr &a, const ExprPtr &b) {
+    return compareExpr(a, b) == 0;
+}
+
+bool isNumber(const ExprPtr &e) { return isNumberNode(e); }
+
+bool isInteger(const ExprPtr &e) {
+    return e && e->kind == Kind::Integer;
+}
+
+bool isRational(const ExprPtr &e) {
+    return e && (e->kind == Kind::Integer || e->kind == Kind::Rational);
+}
+
+bool asInteger(const ExprPtr &e, BigInt &out) { return asIntegerValue(e, out); }
+
+bool asRational(const ExprPtr &e, BigInt &num, BigInt &den) {
+    Rat r;
+    if (!numericRat(e, r))
+        return false;
+    num = r.n;
+    den = r.d;
+    return true;
+}
+
+bool hasSymbol(const ExprPtr &e, const std::string &name) {
+    if (!e)
+        return false;
+    if (e->kind == Kind::Symbol)
+        return e->name == name;
+    for (const auto &a : e->args)
+        if (hasSymbol(a, name))
+            return true;
+    return false;
+}
+
+namespace {
+
+bool containsExpr(const ExprPtr &e, const ExprPtr &needle) {
+    if (!e)
+        return false;
+    if (equals(e, needle))
+        return true;
+    for (const auto &a : e->args)
+        if (containsExpr(a, needle))
+            return true;
+    return false;
+}
+
+void collectFreeSymbols(const ExprPtr &e, std::set<std::string> &out) {
+    if (!e)
+        return;
+    if (e->kind == Kind::Symbol) {
+        out.insert(e->name);
+        return;
+    }
+    for (const auto &a : e->args)
+        collectFreeSymbols(a, out);
+}
+
+} // namespace
+
+std::vector<std::string> freeSymbols(const ExprPtr &e) {
+    std::set<std::string> names;
+    collectFreeSymbols(e, names);
+    return std::vector<std::string>(names.begin(), names.end());
+}
+
+bool isConstant(const ExprPtr &e) {
+    if (e->kind == Kind::Symbol)
+        return false;
+    for (const auto &a : e->args)
+        if (!isConstant(a))
+            return false;
+    return true;
+}
+
