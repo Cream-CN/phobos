@@ -111,4 +111,14 @@ struct Result(T, E = string)
         alias R = Result!(U, E);
         return _isOk ? R.ok(fun(_value)) : R.err(_error);
     }
+
+    /**
+     * Transform the error value with `fun`, leaving a success unchanged.
+     */
+    auto mapErr(F)(F fun) const
+    {
+        alias U = typeof(fun(_error));
+        alias R = Result!(T, U);
+        return _isOk ? R.ok(_value) : R.err(fun(_error));
+    }
 }
