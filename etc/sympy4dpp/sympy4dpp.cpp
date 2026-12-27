@@ -3408,3 +3408,113 @@ std::string evalf(const ExprPtr &e, int digits) {
     return formatDec(evalDec(e), digits);
 }
 
+//===----------------------------------------------------------------------===//
+// Solve
+//===----------------------------------------------------------------------===//
+
+namespace {
+
+ExprPtr simplifyForSolve(const ExprPtr &e) {
+    return simplifyImpl(e);
+}
+
+double approxDouble(const ExprPtr &e) {
+    try {
+        return evalDec(e).convert_to<double>();
+    } catch (...) {
+        return 0.0;
+    }
+}
+
+void solveImpl(const ExprPtr &expr, const ExprPtr &x,
+               std::vector<ExprPtr> &roots, int depth) {
+    if (depth > 16)
+        throw SympyError("solve recursion limit exceeded");
+
+    std::map<int, ExprPtr> coeffs;
+    if (!collectPolySymbolic(expr, x, coeffs)) {
+        throw SympyError("solve currently supports polynomial equations only");
+    }
+    if (coeffs.empty())
+        return; // 0 == 0: no isolated roots reported
+    const int deg = coeffs.rbegin()->first;
+    if (deg <= 0)
+        return;
+
+    auto coeffAt = [&](int d) -> ExprPtr {
+        auto it = coeffs.find(d);
+        return it == coeffs.end() ? integerNode(0) : it->second;
+    };
+
+    if (deg == 1) {
+        ExprPtr a = coeffAt(1);
+        ExprPtr b = coeffAt(0);
+        roots.push_back(simplifyForSolve(neg(div(b, a))));
+        return;
+    }
+    if (deg == 2) {
+        ExprPtr a = coeffAt(2);
+        ExprPtr b = coeffAt(1);
+        ExprPtr c = coeffAt(0);
+        ExprPtr disc = simplifyForSolve(
+            sub(mulImpl({b, b}), mulImpl({integerNode(4), a, c})));
+        ExprPtr sqrtDisc = powerImpl(disc, rationalNode(1, 2));
+        ExprPtr denom = mulImpl({integerNode(2), a});
+        ExprPtr r1 = simplifyForSolve(div(sub(neg(b), sqrtDisc), denom));
+        ExprPtr r2 = simplifyForSolve(div(addImpl({neg(b), sqrtDisc}), denom));
+        roots.push_back(r1);
+        if (!equals(r1, r2))
+            roots.push_back(r2);
+        return;
+    }
+
+    // Higher degrees: factor over Q and solve each factor.
+    ExprPtr factored = factorImpl(expr);
+    if (equals(factored, expr))
+        throw SympyError("solve cannot solve polynomial of degree " +
+                         std::to_string(deg));
+    if (factored->kind == Kind::Mul) {
+        for (const auto &f : factored->args) {
+            if (isConstant(f) && !containsExpr(f, x))
+                continue;
+            solveImpl(f, x, roots, depth + 1);
+        }
+        return;
+    }
+    throw SympyError("solve cannot split polynomial into solvable factors");
+}
+
+} // namespace
+
+std::vector<ExprPtr> solve(const ExprPtr &e, const ExprPtr &sym) {
+    std::vector<ExprPtr> roots;
+    solveImpl(e, sym, roots, 0);
+
+    // Deduplicate and sort.
+    std::vector<ExprPtr> unique;
+    for (const auto &r : roots) {
+        bool seen = false;
+        for (const auto &u : unique)
+            if (equals(r, u))
+                seen = true;
+        if (!seen)
+            unique.push_back(r);
+    }
+    bool allConstant = true;
+    for (const auto &r : unique)
+        if (!isConstant(r))
+            allConstant = false;
+    if (allConstant) {
+        std::sort(unique.begin(), unique.end(),
+                  [](const ExprPtr &a, const ExprPtr &b) {
+                      return approxDouble(a) < approxDouble(b);
+                  });
+    }
+    return unique;
+}
+
+std::vector<ExprPtr> solve(const ExprPtr &e, const std::string &symbolName) {
+    return solve(e, symbol(symbolName));
+}
+
+} // namespace sympy4dpp
