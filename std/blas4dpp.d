@@ -330,85 +330,247 @@ private pragma(inline, true) T rkOpGet(T, bool RM, bool Hermitian)(const(T)* A, 
 // Core kernels (layout-generic)
 // ---------------------------------------------------------------------------
 
+private template GemmBlock(T)
+{
+    static if (isComplexScalar!T)
+    {
+        enum int MB = 24;
+        enum int NB = 24;
+        enum int KB = 16;
+    }
+    else
+    {
+        enum int MB = 48;
+        enum int NB = 48;
+        enum int KB = 32;
+    }
+}
+
+private void gemmScaleOnly(T, bool RM)(T beta, T* C, int ldc, int m, int n)
+{
+    if (isZeroT(beta))
+    {
+        foreach (j; 0 .. n)
+            foreach (i; 0 .. m)
+                C[matIndex(RM, ldc, i, j)] = zeroT!T();
+    }
+    else
+    {
+        foreach (j; 0 .. n)
+            foreach (i; 0 .. m)
+            {
+                const ci = matIndex(RM, ldc, i, j);
+                C[ci] = mulT(beta, C[ci]);
+            }
+    }
+}
+
+/// Cache-blocked GEMM with packed A/B tiles.  The micro-kernel works on
+/// contiguous buffers and keeps a C tile resident while walking k, which both
+/// reduces cache traffic and lets the backend vectorize the inner loop.
 private void gemmCore(T, bool RM)(char transA, char transB, int m, int n, int k,
                                   T alpha, const(T)* A, int lda,
                                   const(T)* B, int ldb,
                                   T beta, T* C, int ldc)
 {
+    if (m <= 0 || n <= 0)
+        return;
+
     const ta = blasUpper(transA);
     const tb = blasUpper(transB);
-    foreach (j; 0 .. n)
+
+    if (isZeroT(alpha) || k <= 0)
     {
-        foreach (i; 0 .. m)
+        gemmScaleOnly!(T, RM)(beta, C, ldc, m, n);
+        return;
+    }
+
+    enum int MB = GemmBlock!T.MB;
+    enum int NB = GemmBlock!T.NB;
+    enum int KB = GemmBlock!T.KB;
+
+    T[MB * KB] Ap;
+    T[KB * NB] Bp;
+    T[MB * NB] Cbuf;
+
+    for (int i0 = 0; i0 < m; i0 += MB)
+    {
+        const int ml = (m - i0 > MB) ? MB : (m - i0);
+        for (int j0 = 0; j0 < n; j0 += NB)
         {
-            T sum = zeroT!T();
-            foreach (p; 0 .. k)
+            const int nl = (n - j0 > NB) ? NB : (n - j0);
+
+            foreach (i; 0 .. ml)
+                foreach (j; 0 .. nl)
+                    Cbuf[i * NB + j] = zeroT!T();
+
+            for (int p0 = 0; p0 < k; p0 += KB)
             {
-                T av = opGet!(T, RM)(A, lda, ta, i, p);
-                T bv = opGet!(T, RM)(B, ldb, tb, p, j);
-                sum = addT(sum, mulT(av, bv));
+                const int kl = (k - p0 > KB) ? KB : (k - p0);
+
+                // Pack op(A) tile: row i, column p, into Ap[i*KB + p].
+                if (ta == 'N')
+                {
+                    foreach (i; 0 .. ml)
+                        foreach (p; 0 .. kl)
+                            Ap[i * KB + p] = A[matIndex(RM, lda, i0 + i, p0 + p)];
+                }
+                else
+                {
+                    static if (isComplexScalar!T)
+                    {
+                        if (ta == 'C')
+                        {
+                            foreach (i; 0 .. ml)
+                                foreach (p; 0 .. kl)
+                                    Ap[i * KB + p] = conjT!T(A[matIndex(RM, lda, p0 + p, i0 + i)]);
+                        }
+                        else
+                        {
+                            foreach (i; 0 .. ml)
+                                foreach (p; 0 .. kl)
+                                    Ap[i * KB + p] = A[matIndex(RM, lda, p0 + p, i0 + i)];
+                        }
+                    }
+                    else
+                    {
+                        foreach (i; 0 .. ml)
+                            foreach (p; 0 .. kl)
+                                Ap[i * KB + p] = A[matIndex(RM, lda, p0 + p, i0 + i)];
+                    }
+                }
+
+                // Pack op(B) tile: row p, column j, into Bp[p*NB + j].
+                if (tb == 'N')
+                {
+                    foreach (p; 0 .. kl)
+                        foreach (j; 0 .. nl)
+                            Bp[p * NB + j] = B[matIndex(RM, ldb, p0 + p, j0 + j)];
+                }
+                else
+                {
+                    static if (isComplexScalar!T)
+                    {
+                        if (tb == 'C')
+                        {
+                            foreach (p; 0 .. kl)
+                                foreach (j; 0 .. nl)
+                                    Bp[p * NB + j] = conjT!T(B[matIndex(RM, ldb, j0 + j, p0 + p)]);
+                        }
+                        else
+                        {
+                            foreach (p; 0 .. kl)
+                                foreach (j; 0 .. nl)
+                                    Bp[p * NB + j] = B[matIndex(RM, ldb, j0 + j, p0 + p)];
+                        }
+                    }
+                    else
+                    {
+                        foreach (p; 0 .. kl)
+                            foreach (j; 0 .. nl)
+                                Bp[p * NB + j] = B[matIndex(RM, ldb, j0 + j, p0 + p)];
+                    }
+                }
+
+                // Micro-kernel: Cbuf[i, j] += sum_p Ap[i, p] * Bp[p, j].
+                // Specialized scalar loops keep the inner dimension contiguous.
+                static if (isComplexScalar!T)
+                {
+                    alias R = RealOf!T;
+                    foreach (i; 0 .. ml)
+                    {
+                        const size_t cRow = i * NB;
+                        const size_t aRow = i * KB;
+                        foreach (p; 0 .. kl)
+                        {
+                            const R ar = Ap[aRow + p].re;
+                            const R ai = Ap[aRow + p].im;
+                            const size_t bRow = p * NB;
+                            foreach (j; 0 .. nl)
+                            {
+                                const R br = Bp[bRow + j].re;
+                                const R bi = Bp[bRow + j].im;
+                                Cbuf[cRow + j].re += ar * br - ai * bi;
+                                Cbuf[cRow + j].im += ar * bi + ai * br;
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    foreach (i; 0 .. ml)
+                    {
+                        const size_t cRow = i * NB;
+                        const size_t aRow = i * KB;
+                        foreach (p; 0 .. kl)
+                        {
+                            const T av = Ap[aRow + p];
+                            const size_t bRow = p * NB;
+                            foreach (j; 0 .. nl)
+                                Cbuf[cRow + j] += av * Bp[bRow + j];
+                        }
+                    }
+                }
             }
-            const ci = matIndex(RM, ldc, i, j);
-            T scaled = mulT(alpha, sum);
+
             if (isZeroT(beta))
-                C[ci] = scaled;
+            {
+                foreach (i; 0 .. ml)
+                    foreach (j; 0 .. nl)
+                    {
+                        const ci = matIndex(RM, ldc, i0 + i, j0 + j);
+                        C[ci] = mulT(alpha, Cbuf[i * NB + j]);
+                    }
+            }
             else
-                C[ci] = addT(scaled, mulT(beta, C[ci]));
+            {
+                foreach (i; 0 .. ml)
+                    foreach (j; 0 .. nl)
+                    {
+                        const ci = matIndex(RM, ldc, i0 + i, j0 + j);
+                        C[ci] = addT(mulT(alpha, Cbuf[i * NB + j]), mulT(beta, C[ci]));
+                    }
+            }
         }
     }
 }
 
+private void materializeTriangle(T, bool RM, bool Hermitian)(T* dst, const(T)* A, int lda,
+                                                              char uplo, int dim)
+{
+    foreach (j; 0 .. dim)
+        foreach (i; 0 .. dim)
+        {
+            static if (Hermitian)
+                dst[matIndex(RM, dim, i, j)] = hermGet!(T, RM)(A, lda, uplo, i, j);
+            else
+                dst[matIndex(RM, dim, i, j)] = symGet!(T, RM)(A, lda, uplo, i, j);
+        }
+}
+
+/// Symmetric matrix multiply.  The full symmetric/Hermitian operand is
+/// materialized once and the operation is forwarded to the blocked GEMM
+/// kernel, which is much faster than the naive triple loop for large sizes.
 private void symmCore(T, bool RM)(char side, char uplo, int m, int n,
                                   T alpha, const(T)* A, int lda,
                                   const(T)* B, int ldb,
                                   T beta, T* C, int ldc)
 {
+    if (m <= 0 || n <= 0)
+        return;
+
     const sd = blasUpper(side);
     const ul = blasUpper(uplo);
+    const int dim = (sd == 'L') ? m : n;
+    T[] full = new T[dim * dim];
+    materializeTriangle!(T, RM, false)(full.ptr, A, lda, ul, dim);
+
     if (sd == 'L')
-    {
-        foreach (j; 0 .. n)
-        {
-            foreach (i; 0 .. m)
-            {
-                T sum = zeroT!T();
-                foreach (p; 0 .. m)
-                {
-                    T av = symGet!(T, RM)(A, lda, ul, i, p);
-                    T bv = B[matIndex(RM, ldb, p, j)];
-                    sum = addT(sum, mulT(av, bv));
-                }
-                const ci = matIndex(RM, ldc, i, j);
-                T scaled = mulT(alpha, sum);
-                if (isZeroT(beta))
-                    C[ci] = scaled;
-                else
-                    C[ci] = addT(scaled, mulT(beta, C[ci]));
-            }
-        }
-    }
+        gemmCore!(T, RM)('N', 'N', m, n, m, alpha, full.ptr, dim,
+                         B, ldb, beta, C, ldc);
     else
-    {
-        foreach (j; 0 .. n)
-        {
-            foreach (i; 0 .. m)
-            {
-                T sum = zeroT!T();
-                foreach (p; 0 .. n)
-                {
-                    T bv = B[matIndex(RM, ldb, i, p)];
-                    T av = symGet!(T, RM)(A, lda, ul, p, j);
-                    sum = addT(sum, mulT(bv, av));
-                }
-                const ci = matIndex(RM, ldc, i, j);
-                T scaled = mulT(alpha, sum);
-                if (isZeroT(beta))
-                    C[ci] = scaled;
-                else
-                    C[ci] = addT(scaled, mulT(beta, C[ci]));
-            }
-        }
-    }
+        gemmCore!(T, RM)('N', 'N', m, n, n, alpha, B, ldb,
+                         full.ptr, dim, beta, C, ldc);
 }
 
 private void hemmCore(T, bool RM)(char side, char uplo, int m, int n,
@@ -416,64 +578,99 @@ private void hemmCore(T, bool RM)(char side, char uplo, int m, int n,
                                   const(T)* B, int ldb,
                                   T beta, T* C, int ldc)
 {
+    if (m <= 0 || n <= 0)
+        return;
+
     const sd = blasUpper(side);
     const ul = blasUpper(uplo);
+    const int dim = (sd == 'L') ? m : n;
+    T[] full = new T[dim * dim];
+    materializeTriangle!(T, RM, true)(full.ptr, A, lda, ul, dim);
+
     if (sd == 'L')
-    {
-        foreach (j; 0 .. n)
-        {
-            foreach (i; 0 .. m)
-            {
-                T sum = zeroT!T();
-                foreach (p; 0 .. m)
-                {
-                    T av = hermGet!(T, RM)(A, lda, ul, i, p);
-                    T bv = B[matIndex(RM, ldb, p, j)];
-                    sum = addT(sum, mulT(av, bv));
-                }
-                const ci = matIndex(RM, ldc, i, j);
-                T scaled = mulT(alpha, sum);
-                if (isZeroT(beta))
-                    C[ci] = scaled;
-                else
-                    C[ci] = addT(scaled, mulT(beta, C[ci]));
-            }
-        }
-    }
+        gemmCore!(T, RM)('N', 'N', m, n, m, alpha, full.ptr, dim,
+                         B, ldb, beta, C, ldc);
     else
+        gemmCore!(T, RM)('N', 'N', m, n, n, alpha, B, ldb,
+                         full.ptr, dim, beta, C, ldc);
+}
+
+private void syrkScaleOnly(T, bool RM)(char ul, T* C, int ldc, int n, T beta)
+{
+    foreach (j; 0 .. n)
     {
-        foreach (j; 0 .. n)
+        const int iStart = (ul == 'U') ? 0 : j;
+        const int iEnd = (ul == 'U') ? j + 1 : n;
+        foreach (i; iStart .. iEnd)
         {
-            foreach (i; 0 .. m)
-            {
-                T sum = zeroT!T();
-                foreach (p; 0 .. n)
-                {
-                    T bv = B[matIndex(RM, ldb, i, p)];
-                    T av = hermGet!(T, RM)(A, lda, ul, p, j);
-                    sum = addT(sum, mulT(bv, av));
-                }
-                const ci = matIndex(RM, ldc, i, j);
-                T scaled = mulT(alpha, sum);
-                if (isZeroT(beta))
-                    C[ci] = scaled;
-                else
-                    C[ci] = addT(scaled, mulT(beta, C[ci]));
-            }
+            const ci = matIndex(RM, ldc, i, j);
+            C[ci] = isZeroT(beta) ? zeroT!T() : mulT(beta, C[ci]);
         }
     }
 }
 
-private void syrkCore(T, bool RM)(char uplo, char trans, int n, int k,
-                                  T alpha, const(T)* A, int lda,
-                                  T beta, T* C, int ldc)
+private void herkScaleOnly(T, bool RM)(char ul, T* C, int ldc, int n, RealOf!T beta)
 {
-    const ul = blasUpper(uplo);
-    const tr = blasUpper(trans);
     foreach (j; 0 .. n)
     {
-        int iStart = (ul == 'U') ? 0 : j;
-        int iEnd = (ul == 'U') ? j + 1 : n;
+        const int iStart = (ul == 'U') ? 0 : j;
+        const int iEnd = (ul == 'U') ? j + 1 : n;
+        foreach (i; iStart .. iEnd)
+        {
+            const ci = matIndex(RM, ldc, i, j);
+            T v = (beta == 0) ? zeroT!T() : scaleRealT!T(C[ci], beta);
+            if (i == j)
+                v = realOnlyT!T(v);
+            C[ci] = v;
+        }
+    }
+}
+
+private void finishSyrkTri(T, bool RM)(char ul, T* C, int ldc, const(T)* tmp, int n, T beta)
+{
+    foreach (j; 0 .. n)
+    {
+        const int iStart = (ul == 'U') ? 0 : j;
+        const int iEnd = (ul == 'U') ? j + 1 : n;
+        foreach (i; iStart .. iEnd)
+        {
+            const ci = matIndex(RM, ldc, i, j);
+            T v = tmp[matIndex(RM, n, i, j)];
+            if (!isZeroT(beta))
+                v = addT(v, mulT(beta, C[ci]));
+            C[ci] = v;
+        }
+    }
+}
+
+private void finishHerkTri(T, bool RM)(char ul, T* C, int ldc, const(T)* tmp, int n, RealOf!T beta)
+{
+    foreach (j; 0 .. n)
+    {
+        const int iStart = (ul == 'U') ? 0 : j;
+        const int iEnd = (ul == 'U') ? j + 1 : n;
+        foreach (i; iStart .. iEnd)
+        {
+            const ci = matIndex(RM, ldc, i, j);
+            T v = tmp[matIndex(RM, n, i, j)];
+            if (beta != 0)
+                v = addT(v, scaleRealT!T(C[ci], beta));
+            if (i == j)
+                v = realOnlyT!T(v);
+            C[ci] = v;
+        }
+    }
+}
+
+// Fallback for the non-standard csyrk/zsyrk TRANS='C' interpretation.
+private void syrkCoreFallback(T, bool RM)(char ul, char tr, int n, int k,
+                                           T alpha, const(T)* A, int lda,
+                                           T beta, T* C, int ldc)
+{
+    foreach (j; 0 .. n)
+    {
+        const int iStart = (ul == 'U') ? 0 : j;
+        const int iEnd = (ul == 'U') ? j + 1 : n;
         foreach (i; iStart .. iEnd)
         {
             T sum = zeroT!T();
@@ -493,50 +690,15 @@ private void syrkCore(T, bool RM)(char uplo, char trans, int n, int k,
     }
 }
 
-private void herkCore(T, bool RM)(char uplo, char trans, int n, int k,
-                                  RealOf!T alpha, const(T)* A, int lda,
-                                  RealOf!T beta, T* C, int ldc)
+private void syr2kCoreFallback(T, bool RM)(char ul, char tr, int n, int k,
+                                            T alpha, const(T)* A, int lda,
+                                            const(T)* B, int ldb,
+                                            T beta, T* C, int ldc)
 {
-    const ul = blasUpper(uplo);
-    const tr = blasUpper(trans);
     foreach (j; 0 .. n)
     {
-        int iStart = (ul == 'U') ? 0 : j;
-        int iEnd = (ul == 'U') ? j + 1 : n;
-        foreach (i; iStart .. iEnd)
-        {
-            T sum = zeroT!T();
-            foreach (p; 0 .. k)
-            {
-                T aip = rkOpGet!(T, RM, true)(A, lda, tr, i, p);
-                T ajp = rkOpGet!(T, RM, true)(A, lda, tr, j, p);
-                sum = addT(sum, mulT(aip, conjT(ajp)));
-            }
-            const ci = matIndex(RM, ldc, i, j);
-            T scaled = scaleRealT!T(sum, alpha);
-            T result;
-            if (isZeroT(beta))
-                result = scaled;
-            else
-                result = addT(scaled, scaleRealT!T(C[ci], beta));
-            if (i == j)
-                result = realOnlyT(result);
-            C[ci] = result;
-        }
-    }
-}
-
-private void syr2kCore(T, bool RM)(char uplo, char trans, int n, int k,
-                                   T alpha, const(T)* A, int lda,
-                                   const(T)* B, int ldb,
-                                   T beta, T* C, int ldc)
-{
-    const ul = blasUpper(uplo);
-    const tr = blasUpper(trans);
-    foreach (j; 0 .. n)
-    {
-        int iStart = (ul == 'U') ? 0 : j;
-        int iEnd = (ul == 'U') ? j + 1 : n;
+        const int iStart = (ul == 'U') ? 0 : j;
+        const int iEnd = (ul == 'U') ? j + 1 : n;
         foreach (i; iStart .. iEnd)
         {
             T sum = zeroT!T();
@@ -558,43 +720,116 @@ private void syr2kCore(T, bool RM)(char uplo, char trans, int n, int k,
     }
 }
 
+/// Symmetric rank-k update: implemented as a blocked GEMM into a temporary
+/// full matrix, followed by a copy into the requested triangle.
+private void syrkCore(T, bool RM)(char uplo, char trans, int n, int k,
+                                  T alpha, const(T)* A, int lda,
+                                  T beta, T* C, int ldc)
+{
+    if (n <= 0)
+        return;
+    const ul = blasUpper(uplo);
+    const tr = blasUpper(trans);
+    if (tr == 'C')
+    {
+        syrkCoreFallback!(T, RM)(ul, tr, n, k, alpha, A, lda, beta, C, ldc);
+        return;
+    }
+    if (k <= 0 || isZeroT(alpha))
+    {
+        syrkScaleOnly!(T, RM)(ul, C, ldc, n, beta);
+        return;
+    }
+
+    const char ta = (tr == 'N') ? 'N' : 'T';
+    const char tb = (tr == 'N') ? 'T' : 'N';
+    T[] tmp = new T[n * n];
+    gemmCore!(T, RM)(ta, tb, n, n, k, alpha, A, lda, A, lda,
+                     zeroT!T(), tmp.ptr, n);
+    finishSyrkTri!(T, RM)(ul, C, ldc, tmp.ptr, n, beta);
+}
+
+private void herkCore(T, bool RM)(char uplo, char trans, int n, int k,
+                                  RealOf!T alpha, const(T)* A, int lda,
+                                  RealOf!T beta, T* C, int ldc)
+{
+    if (n <= 0)
+        return;
+    const ul = blasUpper(uplo);
+    char tr = blasUpper(trans);
+    if (tr == 'T')
+        tr = 'C';
+    if (k <= 0 || alpha == 0)
+    {
+        herkScaleOnly!(T, RM)(ul, C, ldc, n, beta);
+        return;
+    }
+
+    const char ta = (tr == 'N') ? 'N' : 'C';
+    const char tb = (tr == 'N') ? 'C' : 'N';
+    T[] tmp = new T[n * n];
+    gemmCore!(T, RM)(ta, tb, n, n, k, fromRealT!T(alpha), A, lda, A, lda,
+                     zeroT!T(), tmp.ptr, n);
+    finishHerkTri!(T, RM)(ul, C, ldc, tmp.ptr, n, beta);
+}
+
+/// Symmetric rank-2k update via two blocked GEMM passes into a temporary.
+private void syr2kCore(T, bool RM)(char uplo, char trans, int n, int k,
+                                   T alpha, const(T)* A, int lda,
+                                   const(T)* B, int ldb,
+                                   T beta, T* C, int ldc)
+{
+    if (n <= 0)
+        return;
+    const ul = blasUpper(uplo);
+    const tr = blasUpper(trans);
+    if (tr == 'C')
+    {
+        syr2kCoreFallback!(T, RM)(ul, tr, n, k, alpha, A, lda, B, ldb, beta, C, ldc);
+        return;
+    }
+    if (k <= 0 || isZeroT(alpha))
+    {
+        syrkScaleOnly!(T, RM)(ul, C, ldc, n, beta);
+        return;
+    }
+
+    const char ta = (tr == 'N') ? 'N' : 'T';
+    const char tb = (tr == 'N') ? 'T' : 'N';
+    T[] tmp = new T[n * n];
+    gemmCore!(T, RM)(ta, tb, n, n, k, alpha, A, lda, B, ldb,
+                     zeroT!T(), tmp.ptr, n);
+    gemmCore!(T, RM)(ta, tb, n, n, k, alpha, B, ldb, A, lda,
+                     oneT!T(), tmp.ptr, n);
+    finishSyrkTri!(T, RM)(ul, C, ldc, tmp.ptr, n, beta);
+}
+
 private void her2kCore(T, bool RM)(char uplo, char trans, int n, int k,
                                    T alpha, const(T)* A, int lda,
                                    const(T)* B, int ldb,
                                    RealOf!T beta, T* C, int ldc)
 {
+    if (n <= 0)
+        return;
     const ul = blasUpper(uplo);
-    const tr = blasUpper(trans);
-    T alphaConj = conjT(alpha);
-    foreach (j; 0 .. n)
+    char tr = blasUpper(trans);
+    if (tr == 'T')
+        tr = 'C';
+    if (k <= 0 || isZeroT(alpha))
     {
-        int iStart = (ul == 'U') ? 0 : j;
-        int iEnd = (ul == 'U') ? j + 1 : n;
-        foreach (i; iStart .. iEnd)
-        {
-            T sum1 = zeroT!T();
-            T sum2 = zeroT!T();
-            foreach (p; 0 .. k)
-            {
-                T aip = rkOpGet!(T, RM, true)(A, lda, tr, i, p);
-                T ajp = rkOpGet!(T, RM, true)(A, lda, tr, j, p);
-                T bip = rkOpGet!(T, RM, true)(B, ldb, tr, i, p);
-                T bjp = rkOpGet!(T, RM, true)(B, ldb, tr, j, p);
-                sum1 = addT(sum1, mulT(aip, conjT(bjp)));
-                sum2 = addT(sum2, mulT(bip, conjT(ajp)));
-            }
-            const ci = matIndex(RM, ldc, i, j);
-            T scaled = addT(mulT(alpha, sum1), mulT(alphaConj, sum2));
-            T result;
-            if (isZeroT(beta))
-                result = scaled;
-            else
-                result = addT(scaled, scaleRealT!T(C[ci], beta));
-            if (i == j)
-                result = realOnlyT(result);
-            C[ci] = result;
-        }
+        herkScaleOnly!(T, RM)(ul, C, ldc, n, beta);
+        return;
     }
+
+    const char ta = (tr == 'N') ? 'N' : 'C';
+    const char tb = (tr == 'N') ? 'C' : 'N';
+    const T alphaConj = conjT!T(alpha);
+    T[] tmp = new T[n * n];
+    gemmCore!(T, RM)(ta, tb, n, n, k, alpha, A, lda, B, ldb,
+                     zeroT!T(), tmp.ptr, n);
+    gemmCore!(T, RM)(ta, tb, n, n, k, alphaConj, B, ldb, A, lda,
+                     oneT!T(), tmp.ptr, n);
+    finishHerkTri!(T, RM)(ul, C, ldc, tmp.ptr, n, beta);
 }
 
 private void trmmCore(T, bool RM)(char side, char uplo, char trans, char diag,
@@ -606,6 +841,9 @@ private void trmmCore(T, bool RM)(char side, char uplo, char trans, char diag,
     const tr = blasUpper(trans);
     const dg = blasUpper(diag);
 
+    if (m <= 0 || n <= 0)
+        return;
+
     if (isZeroT(alpha))
     {
         foreach (j; 0 .. n)
@@ -613,6 +851,8 @@ private void trmmCore(T, bool RM)(char side, char uplo, char trans, char diag,
                 B[matIndex(RM, ldb, i, j)] = zeroT!T();
         return;
     }
+
+    const bool lower = (ul == 'L') ^ (tr != 'N');
 
     if (sd == 'L')
     {
@@ -624,7 +864,9 @@ private void trmmCore(T, bool RM)(char side, char uplo, char trans, char diag,
             foreach (i; 0 .. m)
             {
                 T sum = zeroT!T();
-                foreach (p; 0 .. m)
+                const int pStart = lower ? 0 : i;
+                const int pEnd = lower ? i + 1 : m;
+                foreach (p; pStart .. pEnd)
                     sum = addT(sum, mulT(triGet!(T, RM)(A, lda, ul, tr, dg, i, p), col[p]));
                 B[matIndex(RM, ldb, i, j)] = mulT(alpha, sum);
             }
@@ -640,7 +882,9 @@ private void trmmCore(T, bool RM)(char side, char uplo, char trans, char diag,
             foreach (j; 0 .. n)
             {
                 T sum = zeroT!T();
-                foreach (p; 0 .. n)
+                const int pStart = lower ? j : 0;
+                const int pEnd = lower ? n : j + 1;
+                foreach (p; pStart .. pEnd)
                     sum = addT(sum, mulT(row[p], triGet!(T, RM)(A, lda, ul, tr, dg, p, j)));
                 B[matIndex(RM, ldb, i, j)] = mulT(alpha, sum);
             }
@@ -657,6 +901,9 @@ private void trsmCore(T, bool RM)(char side, char uplo, char trans, char diag,
     const tr = blasUpper(trans);
     const dg = blasUpper(diag);
     const bool lower = (ul == 'L') ^ (tr != 'N');
+
+    if (m <= 0 || n <= 0)
+        return;
 
     if (isZeroT(alpha))
     {
