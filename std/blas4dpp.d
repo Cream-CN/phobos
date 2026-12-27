@@ -745,3 +745,151 @@ private void trsmCore(T, bool RM)(char side, char uplo, char trans, char diag,
 // ---------------------------------------------------------------------------
 
 /// D-friendly Level-3 operation selector.
+enum BlasLayout : int
+{
+    colMajor = 0,
+    rowMajor = 1
+}
+
+private char enumTransToChar(int t) pure nothrow @nogc @safe
+{
+    final switch (t)
+    {
+        case CblasNoTrans: return 'N';
+        case CblasTrans: return 'T';
+        case CblasConjTrans: return 'C';
+    }
+}
+
+private char enumSideToChar(int s) pure nothrow @nogc @safe
+{
+    return s == CblasLeft ? 'L' : 'R';
+}
+
+private char enumUploToChar(int u) pure nothrow @nogc @safe
+{
+    return u == CblasUpper ? 'U' : 'L';
+}
+
+private char enumDiagToChar(int d) pure nothrow @nogc @safe
+{
+    return d == CblasUnit ? 'U' : 'N';
+}
+
+// Placeholder marker for generated ABI bindings.
+
+// ---------------------------------------------------------------------------
+// D-friendly typed Level-3 entry points
+// ---------------------------------------------------------------------------
+
+void gemm(T)(BlasLayout layout, int transA, int transB, int m, int n, int k,
+             T alpha, const(T)* A, int lda, const(T)* B, int ldb,
+             T beta, T* C, int ldc)
+{
+    const ta = enumTransToChar(transA);
+    const tb = enumTransToChar(transB);
+    if (layout == BlasLayout.colMajor)
+        gemmCore!(T, false)(ta, tb, m, n, k, alpha, A, lda, B, ldb, beta, C, ldc);
+    else
+        gemmCore!(T, true)(ta, tb, m, n, k, alpha, A, lda, B, ldb, beta, C, ldc);
+}
+
+void symm(T)(BlasLayout layout, int side, int uplo, int m, int n,
+             T alpha, const(T)* A, int lda, const(T)* B, int ldb,
+             T beta, T* C, int ldc)
+{
+    const sd = enumSideToChar(side);
+    const ul = enumUploToChar(uplo);
+    if (layout == BlasLayout.colMajor)
+        symmCore!(T, false)(sd, ul, m, n, alpha, A, lda, B, ldb, beta, C, ldc);
+    else
+        symmCore!(T, true)(sd, ul, m, n, alpha, A, lda, B, ldb, beta, C, ldc);
+}
+
+void hemm(T)(BlasLayout layout, int side, int uplo, int m, int n,
+             T alpha, const(T)* A, int lda, const(T)* B, int ldb,
+             T beta, T* C, int ldc)
+{
+    const sd = enumSideToChar(side);
+    const ul = enumUploToChar(uplo);
+    if (layout == BlasLayout.colMajor)
+        hemmCore!(T, false)(sd, ul, m, n, alpha, A, lda, B, ldb, beta, C, ldc);
+    else
+        hemmCore!(T, true)(sd, ul, m, n, alpha, A, lda, B, ldb, beta, C, ldc);
+}
+
+void syrk(T)(BlasLayout layout, int uplo, int trans, int n, int k,
+             T alpha, const(T)* A, int lda, T beta, T* C, int ldc)
+{
+    const ul = enumUploToChar(uplo);
+    const tr = enumTransToChar(trans);
+    if (layout == BlasLayout.colMajor)
+        syrkCore!(T, false)(ul, tr, n, k, alpha, A, lda, beta, C, ldc);
+    else
+        syrkCore!(T, true)(ul, tr, n, k, alpha, A, lda, beta, C, ldc);
+}
+
+void herk(T)(BlasLayout layout, int uplo, int trans, int n, int k,
+             RealOf!T alpha, const(T)* A, int lda, RealOf!T beta, T* C, int ldc)
+{
+    const ul = enumUploToChar(uplo);
+    const tr = enumTransToChar(trans);
+    if (layout == BlasLayout.colMajor)
+        herkCore!(T, false)(ul, tr, n, k, alpha, A, lda, beta, C, ldc);
+    else
+        herkCore!(T, true)(ul, tr, n, k, alpha, A, lda, beta, C, ldc);
+}
+
+void syr2k(T)(BlasLayout layout, int uplo, int trans, int n, int k,
+              T alpha, const(T)* A, int lda, const(T)* B, int ldb,
+              T beta, T* C, int ldc)
+{
+    const ul = enumUploToChar(uplo);
+    const tr = enumTransToChar(trans);
+    if (layout == BlasLayout.colMajor)
+        syr2kCore!(T, false)(ul, tr, n, k, alpha, A, lda, B, ldb, beta, C, ldc);
+    else
+        syr2kCore!(T, true)(ul, tr, n, k, alpha, A, lda, B, ldb, beta, C, ldc);
+}
+
+void her2k(T)(BlasLayout layout, int uplo, int trans, int n, int k,
+              T alpha, const(T)* A, int lda, const(T)* B, int ldb,
+              RealOf!T beta, T* C, int ldc)
+{
+    const ul = enumUploToChar(uplo);
+    const tr = enumTransToChar(trans);
+    if (layout == BlasLayout.colMajor)
+        her2kCore!(T, false)(ul, tr, n, k, alpha, A, lda, B, ldb, beta, C, ldc);
+    else
+        her2kCore!(T, true)(ul, tr, n, k, alpha, A, lda, B, ldb, beta, C, ldc);
+}
+
+void trmm(T)(BlasLayout layout, int side, int uplo, int trans, int diag,
+             int m, int n, T alpha, const(T)* A, int lda, T* B, int ldb)
+{
+    const sd = enumSideToChar(side);
+    const ul = enumUploToChar(uplo);
+    const tr = enumTransToChar(trans);
+    const dg = enumDiagToChar(diag);
+    if (layout == BlasLayout.colMajor)
+        trmmCore!(T, false)(sd, ul, tr, dg, m, n, alpha, A, lda, B, ldb);
+    else
+        trmmCore!(T, true)(sd, ul, tr, dg, m, n, alpha, A, lda, B, ldb);
+}
+
+void trsm(T)(BlasLayout layout, int side, int uplo, int trans, int diag,
+             int m, int n, T alpha, const(T)* A, int lda, T* B, int ldb)
+{
+    const sd = enumSideToChar(side);
+    const ul = enumUploToChar(uplo);
+    const tr = enumTransToChar(trans);
+    const dg = enumDiagToChar(diag);
+    if (layout == BlasLayout.colMajor)
+        trsmCore!(T, false)(sd, ul, tr, dg, m, n, alpha, A, lda, B, ldb);
+    else
+        trsmCore!(T, true)(sd, ul, tr, dg, m, n, alpha, A, lda, B, ldb);
+}
+
+// ---------------------------------------------------------------------------
+// OpenBLAS-compatible Fortran ABI entry points
+// ---------------------------------------------------------------------------
