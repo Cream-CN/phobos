@@ -1203,3 +1203,395 @@ bool isConstant(const ExprPtr &e) {
     return true;
 }
 
+//===----------------------------------------------------------------------===//
+// Printer
+//===----------------------------------------------------------------------===//
+
+namespace {
+
+int displayTermDegree(const ExprPtr &e);
+
+int factorDegree(const ExprPtr &e) {
+    if (!e)
+        return 0;
+    if (e->kind == Kind::Pow) {
+        Rat r;
+        if (numericRat(e->args[1], r) && r.isInteger() && r.n > 0) {
+            BigInt n = r.n;
+            if (n > 1000000)
+                return 1000000;
+            int inner = factorDegree(e->args[0]);
+            if (inner > 0)
+                return inner * n.convert_to<int>();
+        }
+    }
+    if (e->kind == Kind::Mul) {
+        int total = 0;
+        for (const auto &a : e->args)
+            total += factorDegree(a);
+        return total;
+    }
+    if (e->kind == Kind::Symbol)
+        return 1;
+    if (e->kind == Kind::Add) {
+        int best = 0;
+        for (const auto &a : e->args)
+            best = std::max(best, factorDegree(a));
+        return best;
+    }
+    return 0;
+}
+
+int displayTermDegree(const ExprPtr &e) {
+    return factorDegree(e);
+}
+
+std::string render(const ExprPtr &e, int parentPrec);
+
+std::string renderNumber(const ExprPtr &e) {
+    if (e->kind == Kind::Integer)
+        return e->num.str();
+    std::string out;
+    if (e->num < 0) {
+        out += "-";
+        out += absBig(e->num).str();
+    } else {
+        out += e->num.str();
+    }
+    out += "/";
+    out += e->den.str();
+    return out;
+}
+
+bool isNegativePowFactor(const ExprPtr &f, ExprPtr &invBase, ExprPtr &invExp) {
+    if (f->kind != Kind::Pow)
+        return false;
+    Rat er;
+    if (numericRat(f->args[1], er)) {
+        if (er.sign() < 0) {
+            invBase = f->args[0];
+            Rat pos(-er.n, er.d);
+            if (pos.isOne())
+                invExp = nullptr;
+            else
+                invExp = rationalNode(pos.n, pos.d);
+            return true;
+        }
+    } else if (f->args[1]->kind == Kind::Mul) {
+        // e.g. x**(-a): treat as denominator with exponent a if leading sign is -1.
+        SplitTerm s = splitCoeff(f->args[1]);
+        if (s.coeff.sign() < 0) {
+            invBase = f->args[0];
+            Rat pos(-s.coeff.n, s.coeff.d);
+            if (!s.body) {
+                invExp = pos.isOne() ? nullptr : rationalNode(pos.n, pos.d);
+            } else {
+                ExprPtr newExp = buildTerm(pos, s.body);
+                invExp = newExp;
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+std::vector<std::pair<std::string, int>> monomialKey(const ExprPtr &e) {
+    std::map<std::string, int> acc;
+    std::vector<ExprPtr> factors;
+    if (e->kind == Kind::Mul)
+        factors = e->args;
+    else
+        factors.push_back(e);
+    for (const auto &f : factors) {
+        if (isNumberNode(f))
+            continue;
+        if (f->kind == Kind::Symbol || f->kind == Kind::Constant) {
+            acc[f->name] += 1;
+            continue;
+        }
+        if (f->kind == Kind::Pow) {
+            BigInt n;
+            if (asIntegerValue(f->args[1], n) && n > 0) {
+                auto inner = monomialKey(f->args[0]);
+                if (inner.size() == 1) {
+                    acc[inner[0].first] += inner[0].second * n.convert_to<int>();
+                    continue;
+                }
+            }
+        }
+        if (f->kind == Kind::Function) {
+            acc[f->name] += 1;
+            continue;
+        }
+        acc[str(f)] += 1;
+    }
+    return std::vector<std::pair<std::string, int>>(acc.begin(), acc.end());
+}
+
+bool monomialLess(const ExprPtr &a, const ExprPtr &b) {
+    auto ka = monomialKey(a);
+    auto kb = monomialKey(b);
+    for (std::size_t i = 0; i < ka.size() && i < kb.size(); ++i) {
+        if (ka[i].first != kb[i].first)
+            return ka[i].first < kb[i].first;
+        if (ka[i].second != kb[i].second)
+            return ka[i].second > kb[i].second;
+    }
+    if (ka.size() != kb.size())
+        return ka.size() < kb.size();
+    return compareExpr(a, b) < 0;
+}
+
+std::string renderAdd(const ExprPtr &e) {
+    struct Item {
+        ExprPtr term;
+        Rat coeff;
+        ExprPtr body;
+        int degree;
+    };
+
+    std::vector<Item> items;
+    Rat numeric;
+    for (const auto &t : e->args) {
+        SplitTerm s = splitCoeff(t);
+        if (!s.body) {
+            numeric = numeric + s.coeff;
+            continue;
+        }
+        Item it;
+        it.term = t;
+        it.coeff = s.coeff;
+        it.body = s.body;
+        it.degree = displayTermDegree(s.body);
+        items.push_back(it);
+    }
+
+    // Sort non-constant terms: higher total degree first, then by monomial
+    // variable ordering (x^2, x*y, y^2) for polynomial-like expressions.
+    std::sort(items.begin(), items.end(), [](const Item &a, const Item &b) {
+        if (a.degree != b.degree)
+            return a.degree > b.degree;
+        if (monomialLess(a.body, b.body))
+            return true;
+        if (monomialLess(b.body, a.body))
+            return false;
+        return a.coeff.sign() > b.coeff.sign();
+    });
+
+    bool constantFirst = false;
+    if (!numeric.isZero() && numeric.sign() > 0 && !items.empty()) {
+        bool allNegative = true;
+        for (const auto &it : items)
+            if (it.coeff.sign() >= 0)
+                allNegative = false;
+        constantFirst = allNegative;
+    }
+
+    std::string out;
+    auto appendSigned = [&](const std::string &text, bool negative,
+                            bool &first) {
+        if (first) {
+            if (negative)
+                out += "-";
+            out += text;
+            first = false;
+        } else {
+            out += negative ? " - " : " + ";
+            out += text;
+        }
+    };
+
+    auto renderItem = [&](const Item &it) -> std::string {
+        Rat absCoeff = it.coeff.sign() < 0 ? -it.coeff : it.coeff;
+        if (absCoeff.isOne()) {
+            if (it.body->kind == Kind::Add)
+                return "(" + render(it.body, 0) + ")";
+            return render(it.body, 2);
+        }
+        return render(buildTerm(absCoeff, it.body), 2);
+    };
+
+    bool first = true;
+    if (constantFirst) {
+        Rat absN = numeric.sign() < 0 ? -numeric : numeric;
+        appendSigned(renderNumber(rationalNode(absN.n, absN.d)), false, first);
+        for (const auto &it : items)
+            appendSigned(renderItem(it), it.coeff.sign() < 0, first);
+        return out;
+    }
+
+    for (const auto &it : items)
+        appendSigned(renderItem(it), it.coeff.sign() < 0, first);
+
+    if (!numeric.isZero()) {
+        Rat absN = numeric.sign() < 0 ? -numeric : numeric;
+        appendSigned(renderNumber(rationalNode(absN.n, absN.d)),
+                     numeric.sign() < 0, first);
+    }
+    return out;
+}
+
+std::string renderMul(const ExprPtr &e) {
+    Rat coeff(1);
+    std::size_t start = 0;
+    if (!e->args.empty() && isNumberNode(e->args[0])) {
+        numericRat(e->args[0], coeff);
+        start = 1;
+    }
+
+    std::vector<ExprPtr> numFactors;
+    std::vector<ExprPtr> denFactors;
+    for (std::size_t i = start; i < e->args.size(); ++i) {
+        const ExprPtr &f = e->args[i];
+        ExprPtr invBase, invExp;
+        if (isNegativePowFactor(f, invBase, invExp)) {
+            if (!invExp)
+                denFactors.push_back(invBase);
+            else
+                denFactors.push_back(powRaw(invBase, invExp));
+        } else {
+            numFactors.push_back(f);
+        }
+    }
+
+    bool negative = coeff.sign() < 0;
+    Rat absCoeff = negative ? -coeff : coeff;
+
+    std::vector<std::string> numParts;
+    if (absCoeff.n != 1 || numFactors.empty()) {
+        // Only show numerator integer when it is not 1, or there is nothing else.
+        if (!(absCoeff.n == 1 && !numFactors.empty()))
+            numParts.push_back(absCoeff.n.str());
+    }
+    for (const auto &f : numFactors) {
+        std::string s = render(f, 2);
+        if (f->kind == Kind::Add)
+            s = "(" + s + ")";
+        numParts.push_back(s);
+    }
+    if (numParts.empty())
+        numParts.push_back("1");
+
+    std::vector<std::string> denParts;
+    if (absCoeff.d != 1)
+        denParts.push_back(absCoeff.d.str());
+    for (const auto &f : denFactors) {
+        std::string s = render(f, 3);
+        if (f->kind == Kind::Add || f->kind == Kind::Mul)
+            s = "(" + s + ")";
+        denParts.push_back(s);
+    }
+
+    std::string numStr;
+    for (std::size_t i = 0; i < numParts.size(); ++i) {
+        if (i)
+            numStr += "*";
+        numStr += numParts[i];
+    }
+
+    std::string out;
+    if (negative)
+        out += "-";
+    out += numStr;
+    if (!denParts.empty()) {
+        std::string denStr;
+        for (std::size_t i = 0; i < denParts.size(); ++i) {
+            if (i)
+                denStr += "*";
+            denStr += denParts[i];
+        }
+        out += "/";
+        if (denParts.size() > 1 || denStr.find('+') != std::string::npos ||
+            denStr.find(' ') != std::string::npos)
+            out += "(" + denStr + ")";
+        else if (numParts.size() > 1 && denStr.find('*') != std::string::npos)
+            out += "(" + denStr + ")";
+        else
+            out += denStr;
+    }
+    return out;
+}
+
+std::string renderPow(const ExprPtr &e) {
+    const ExprPtr &base = e->args[0];
+    const ExprPtr &exp = e->args[1];
+
+    Rat er;
+    bool expNumeric = numericRat(exp, er);
+
+    if (expNumeric && er.d == 2 && er.n == 1) {
+        return "sqrt(" + render(base, 0) + ")";
+    }
+    if (expNumeric && er.d == 2 && er.n == -1) {
+        return "1/sqrt(" + render(base, 0) + ")";
+    }
+    if (expNumeric && er.isInteger() && er.n == -1) {
+        std::string b = render(base, 4);
+        if (base->kind == Kind::Add || base->kind == Kind::Mul)
+            b = "(" + b + ")";
+        return "1/" + b;
+    }
+
+    std::string b = render(base, 4);
+    if (base->kind == Kind::Add || base->kind == Kind::Mul ||
+        (base->kind == Kind::Integer && base->num < 0) ||
+        (base->kind == Kind::Rational && base->num < 0) ||
+        base->kind == Kind::Pow)
+        b = "(" + b + ")";
+
+    std::string es;
+    if (isNumberNode(exp)) {
+        es = renderNumber(exp);
+        if (exp->kind == Kind::Rational)
+            es = "(" + es + ")";
+        else if (exp->kind == Kind::Integer && exp->num < 0)
+            es = "(" + es + ")";
+    } else {
+        es = render(exp, 0);
+        if (exp->kind == Kind::Add || exp->kind == Kind::Mul)
+            es = "(" + es + ")";
+    }
+    return b + "**" + es;
+}
+
+std::string render(const ExprPtr &e, int parentPrec) {
+    (void)parentPrec;
+    if (!e)
+        return "<null>";
+    std::string out;
+    switch (e->kind) {
+    case Kind::Integer:
+    case Kind::Rational:
+        out = renderNumber(e);
+        break;
+    case Kind::Symbol:
+    case Kind::Constant:
+        out = e->name;
+        break;
+    case Kind::Add:
+        out = renderAdd(e);
+        break;
+    case Kind::Mul:
+        out = renderMul(e);
+        break;
+    case Kind::Pow:
+        out = renderPow(e);
+        break;
+    case Kind::Function: {
+        out = e->name + "(";
+        for (std::size_t i = 0; i < e->args.size(); ++i) {
+            if (i)
+                out += ", ";
+            out += render(e->args[i], 0);
+        }
+        out += ")";
+        break;
+    }
+    }
+    return out;
+}
+
+} // namespace
+
+std::string str(const ExprPtr &e) { return render(e, 0); }
+
