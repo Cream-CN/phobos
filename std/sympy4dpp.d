@@ -3576,3 +3576,366 @@ private FactorResult factorPoly(PolyData input)
     return result;
 }
 
+private Expr factorUnivariate(PolyData p, Expr sym)
+{
+    FactorResult fr = factorPoly(p);
+    Expr[] factors;
+    if (!ratIsOne(fr.content) && !ratIsZero(fr.content))
+        factors ~= rationalNode(Bigint4dpp.copyOf(fr.content.n), Bigint4dpp.copyOf(fr.content.d));
+
+    foreach (rr; fr.linearRoots)
+    {
+        // Primitive integer linear factor q*x - p for root p/q.
+        Expr qx = mulImpl([integerNode(rr.root.d), sym]);
+        Expr linear = addImpl([qx, integerNode(-rr.root.n)]);
+        if (rr.multiplicity == 1)
+            factors ~= linear;
+        else
+            factors ~= powerImpl(linear, integerNode(rr.multiplicity));
+    }
+
+    if (!polyIsZero(fr.remaining) && polyDegree(fr.remaining) >= 0)
+    {
+        Expr rem = polyToExpr(fr.remaining, sym);
+        if (polyDegree(fr.remaining) == 0)
+        {
+            Rat c = polyConstant(fr.remaining);
+            if (!ratIsOne(c))
+                factors ~= rationalNode(Bigint4dpp.copyOf(c.n), Bigint4dpp.copyOf(c.d));
+        }
+        else
+        {
+            factors ~= rem;
+        }
+    }
+
+    if (factors.length == 0)
+        return integerNode(0);
+    if (factors.length == 1)
+        return factors[0];
+    // Keep factorized form (e.g. 2*(x + 1)) without re-distributing the
+    // numeric content over a single linear factor.
+    insertionSortExprs(factors);
+    return mulRaw(factors);
+}
+
+private bool asPerfectSquare(Expr term, out Expr root)
+{
+    SplitTerm s = splitCoeff(term);
+    if (ratSign(s.coeff) < 0)
+        return false;
+    Bigint4dpp rn, rd;
+    if (!exactSqrtBig(s.coeff.n, rn) || !exactSqrtBig(s.coeff.d, rd))
+        return false;
+    Rat coeffRoot = makeRat(rn, rd);
+
+    Expr[] rootFactors;
+    if (s.rest !is null)
+    {
+        Expr[] factors;
+        if (s.rest.kind == Kind.mul)
+            factors = s.rest.args;
+        else
+            factors = [s.rest];
+        foreach (f; factors)
+        {
+            if (isNumberNode(f))
+            {
+                Rat fr;
+                numericRat(f, fr);
+                if (ratSign(fr) < 0)
+                    return false;
+                Bigint4dpp a, b;
+                if (!exactSqrtBig(fr.n, a) || !exactSqrtBig(fr.d, b))
+                    return false;
+                coeffRoot = ratMul(coeffRoot, makeRat(a, b));
+                continue;
+            }
+            if (f.kind == Kind.pow)
+            {
+                Bigint4dpp exp;
+                if (!asIntegerValue(f.args[1], exp) || exp.isNegative() ||
+                    bigModSmall(exp, 2) != 0)
+                    return false;
+                Bigint4dpp two = Bigint4dpp(2);
+                Bigint4dpp half = exp.tdivQ(two);
+                if (!half.fitsLong())
+                    return false;
+                rootFactors ~= powerImpl(f.args[0], integerNode(half.toLong()));
+            }
+            else
+            {
+                return false;
+            }
+        }
+    }
+
+    if (ratIsZero(coeffRoot))
+    {
+        root = integerNode(0);
+        return true;
+    }
+    root = buildMul(coeffRoot, rootFactors);
+    return true;
+}
+
+private struct FactorCount
+{
+    Expr base;
+    int count;
+}
+
+private int factorCountGet(FactorCount[] list, Expr base)
+{
+    foreach (t; list)
+        if (compareExpr(t.base, base) == 0)
+            return t.count;
+    return 0;
+}
+
+private void factorCountAdd(ref FactorCount[] list, Expr base, int amount)
+{
+    foreach (ref t; list)
+    {
+        if (compareExpr(t.base, base) == 0)
+        {
+            t.count += amount;
+            return;
+        }
+    }
+    FactorCount t;
+    t.base = base;
+    t.count = amount;
+    list ~= t;
+}
+
+private Expr factorCommonAdd(Expr e)
+{
+    // Extract common numeric content and common monomial factors across terms.
+    SplitTerm[] terms;
+    foreach (t; e.args)
+        terms ~= splitCoeff(t);
+    if (terms.length == 0)
+        return e;
+
+    // Numeric content gcd.
+    Bigint4dpp lcmDen = Bigint4dpp(1);
+    foreach (t; terms)
+        lcmDen = lcmBig(lcmDen, t.coeff.d);
+    Bigint4dpp numGcd = Bigint4dpp.zero();
+    foreach (t; terms)
+    {
+        Bigint4dpp v = t.coeff.n * lcmDen.tdivQ(t.coeff.d);
+        if (v.isNegative())
+            v.negate();
+        numGcd = gcdBig(numGcd, v);
+    }
+    Rat content = makeRat(numGcd, lcmDen);
+    if (ratIsZero(content))
+        return e;
+
+    // Common factors (only integer positive powers).
+    FactorCount[] common;
+    bool first = true;
+    foreach (t; terms)
+    {
+        if (t.rest is null)
+        {
+            common = [];
+            first = false;
+            break;
+        }
+        FactorCount[] local;
+        Expr[] factors = t.rest.kind == Kind.mul ? t.rest.args : [t.rest];
+        foreach (f; factors)
+        {
+            if (f.kind == Kind.pow)
+            {
+                Bigint4dpp n;
+                if (asIntegerValue(f.args[1], n) && !n.isNegative() && n.bitLength() <= 24)
+                    factorCountAdd(local, f.args[0], cast(int) n.toLong());
+                else
+                    factorCountAdd(local, f, 1);
+            }
+            else
+            {
+                factorCountAdd(local, f, 1);
+            }
+        }
+        if (first)
+        {
+            common = local;
+            first = false;
+        }
+        else
+        {
+            FactorCount[] next;
+            foreach (c; common)
+            {
+                int cnt = factorCountGet(local, c.base);
+                if (cnt > 0)
+                {
+                    FactorCount nc;
+                    nc.base = c.base;
+                    nc.count = c.count < cnt ? c.count : cnt;
+                    next ~= nc;
+                }
+            }
+            common = next;
+        }
+    }
+
+    if (ratIsOne(content) && common.length == 0)
+        return e;
+
+    Expr[] commonFactors;
+    foreach (c; common)
+    {
+        if (c.count <= 0)
+            continue;
+        if (c.count == 1)
+            commonFactors ~= c.base;
+        else
+            commonFactors ~= powerImpl(c.base, integerNode(c.count));
+    }
+
+    // Divide each term by the extracted common factor.
+    Expr[] residualTerms;
+    foreach (t; terms)
+    {
+        Rat c = ratDiv(t.coeff, content);
+        if (t.rest is null)
+        {
+            residualTerms ~= rationalNode(Bigint4dpp.copyOf(c.n), Bigint4dpp.copyOf(c.d));
+            continue;
+        }
+        Expr[] factors = t.rest.kind == Kind.mul ? t.rest.args : [t.rest];
+        Expr[] remaining;
+        foreach (f; factors)
+        {
+            Expr base = f;
+            int exp = 1;
+            if (f.kind == Kind.pow)
+            {
+                Bigint4dpp n;
+                if (asIntegerValue(f.args[1], n) && !n.isNegative() && n.bitLength() <= 24)
+                {
+                    base = f.args[0];
+                    exp = cast(int) n.toLong();
+                }
+            }
+            int take = factorCountGet(common, base);
+            int left = exp - take;
+            if (left > 0)
+            {
+                if (left == 1)
+                    remaining ~= base;
+                else
+                    remaining ~= powerImpl(base, integerNode(left));
+            }
+        }
+        residualTerms ~= buildTerm(c, mulImpl(remaining));
+    }
+    Expr residual = addImpl(residualTerms);
+    Expr[] factorsOut = commonFactors;
+    factorsOut ~= factorImpl(residual);
+    if (!ratIsOne(content))
+        factorsOut ~= rationalNode(Bigint4dpp.copyOf(content.n), Bigint4dpp.copyOf(content.d));
+    return mulImpl(factorsOut);
+}
+
+private Expr factorImpl(Expr e)
+{
+    if (e is null)
+        return e;
+    switch (e.kind)
+    {
+        case Kind.integer:
+        case Kind.rational:
+        case Kind.symbol:
+        case Kind.constant:
+            return e;
+        case Kind.pow:
+        {
+            if (e.args.length == 2)
+            {
+                Bigint4dpp n;
+                if (asIntegerValue(e.args[1], n) && !n.isNegative())
+                {
+                    Expr fb = factorImpl(e.args[0]);
+                    if (compareExpr(fb, e.args[0]) != 0)
+                        return powerImpl(fb, e.args[1]);
+                }
+            }
+            return e;
+        }
+        case Kind.mul:
+        {
+            Expr[] fs;
+            bool changed = false;
+            foreach (f; e.args)
+            {
+                Expr ff = factorImpl(f);
+                if (compareExpr(ff, f) != 0)
+                    changed = true;
+                fs ~= ff;
+            }
+            return changed ? mulImpl(fs) : e;
+        }
+        case Kind.add:
+        {
+            Expr commonFactored = factorCommonAdd(e);
+            if (compareExpr(commonFactored, e) != 0)
+                return commonFactored;
+
+            // Difference of squares: A^2 - B^2.
+            if (e.args.length == 2)
+            {
+                SplitTerm a = splitCoeff(e.args[0]);
+                SplitTerm b = splitCoeff(e.args[1]);
+                Expr posTerm, negTerm;
+                if (ratSign(a.coeff) > 0 && ratSign(b.coeff) < 0)
+                {
+                    posTerm = e.args[0];
+                    negTerm = buildTerm(ratNeg(b.coeff), b.rest);
+                }
+                else if (ratSign(b.coeff) > 0 && ratSign(a.coeff) < 0)
+                {
+                    posTerm = e.args[1];
+                    negTerm = buildTerm(ratNeg(a.coeff), a.rest);
+                }
+                Expr A, B;
+                if (posTerm !is null && asPerfectSquare(posTerm, A) &&
+                    asPerfectSquare(negTerm, B))
+                {
+                    return mulImpl([addImpl([A, negExpr(B)]), addImpl([A, B])]);
+                }
+            }
+
+            // Univariate polynomial factorization over Q.
+            string[] syms = sympyFreeSymbols(e);
+            if (syms.length == 1)
+            {
+                Expr x = symbolNode(syms[0]);
+                PolyData p;
+                if (exprToPoly(e, x, p) && polyDegree(p) >= 1)
+                {
+                    Expr factored = factorUnivariate(p, x);
+                    if (compareExpr(factored, e) != 0)
+                        return factored;
+                }
+            }
+            return e;
+        }
+        case Kind.func:
+            return e;
+        default:
+            return e;
+    }
+    return e;
+}
+
+/// Factor polynomials over the rationals and extract common factors.
+Expr factor(Expr e) { return factorImpl(e); }
+
+//===----------------------------------------------------------------------===//
