@@ -752,4 +752,57 @@ public:
         return c;
     }
 
+    // ---- sign / magnitude helpers ------------------------------------
+
+    Bigint4dpp absOp() const pure nothrow @safe
+    {
+        Bigint4dpp r = copyOf(this);
+        r.neg = false;
+        return r;
+    }
+
+    void negate() pure nothrow @safe
+    {
+        if (d.length)
+            neg = !neg;
+    }
+
+    void absInPlace() pure nothrow @safe
+    {
+        neg = false;
+    }
+
+    int cmpAbs(const ref Bigint4dpp other) const pure nothrow @safe
+    {
+        return cmpArr(d, other.d);
+    }
+
+    int cmp(const ref Bigint4dpp other) const pure nothrow @safe
+    {
+        if (neg != other.neg)
+            return neg ? -1 : 1;
+        int c = cmpArr(d, other.d);
+        return neg ? -c : c;
+    }
+
+    int cmpAbsUi(ulong v) const pure nothrow @safe
+    {
+        Bigint4dpp t;
+        t.setUlongMagnitude(v);
+        return cmpArr(d, t.d);
+    }
+
+    int cmpUi(ulong v) const pure nothrow @safe
+    {
+        if (neg)
+            return -1;
+        return cmpAbsUi(v);
+    }
+
+    int cmpSi(long v) const pure nothrow @safe
+    {
+        Bigint4dpp t = Bigint4dpp(v);
+        return cmp(t);
+    }
+
 }
